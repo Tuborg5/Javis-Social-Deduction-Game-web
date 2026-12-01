@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Autonomous Game Master — Player</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <div class="app-shell">
+    <!-- Top bar -->
+    <div class="topbar">
+      <div class="brand" id="brandTitle">Autonomous GM</div>
+      <div class="row">
+        <span class="badge badge-gold hidden" id="seatPill"></span>
+        <span class="conn-pill" id="connPill">
+          <span class="dot" id="connDot"></span>
+          <span id="connText">Connecting...</span>
+        </span>
+      </div>
+    </div>
+
+    <!-- VIEW 1: JOIN SCREEN -->
+    <div id="viewJoin" class="hidden">
+      <div class="card stack">
+        <div class="card-title">Join the Table</div>
+        <p class="muted" style="margin:0;">
+          Enter your name to take a seat. Your secret role and night prompts will appear right here on your phone.
+        </p>
+        <input id="joinNameInput" type="text" maxlength="20" placeholder="Your name (e.g. Alice)" autocomplete="off" />
+        <button id="joinBtn" class="btn-primary btn-full">Take a Seat</button>
+        <div id="joinBlockedNote" class="alert-banner alert-crimson hidden">
+          A game is currently in progress. Wait for the next round to join!
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Host / Table Screen</span>
+          <span class="badge" id="joinRoomCode">----</span>
+        </div>
+        <p class="muted small" style="margin:0 0 10px;">
+          Want a shared Town Square display with QR code and seating circle on a laptop or TV?
+        </p>
+        <a href="/tv" target="_blank" class="btn btn-full">Open Public Town Square (/tv)</a>
+      </div>
+    </div>
+
+    <!-- VIEW 2: LOBBY SCREEN -->
+    <div id="viewLobby" class="hidden">
+      <div class="card stack">
+        <div class="card-title">
+          <span>Lobby</span>
+          <span class="badge badge-gold" id="lobbyCountBadge">0 players</span>
+        </div>
+
+        <!-- Game Mode Selection (Leader edits, everyone sees) -->
+        <div id="lobbyGameDisplay" class="alert-banner alert-blue" style="margin:0;"></div>
+
+        <div id="leaderConfigPanel" class="stack hidden">
+          <div class="seg-control">
+            <button id="pickBotcBtn" class="seg-btn">
+              <span>Blood on the Clocktower</span>
+              <span class="small muted">Trouble Brewing (5–15p)</span>
+            </button>
+            <button id="pickJavisBtn" class="seg-btn">
+              <span>Town of Javis</span>
+              <span class="small muted">Mafia / 25 Roles (6–15p)</span>
+            </button>
+          </div>
+
+          <!-- BotC Smart Rules options -->
+          <div id="botcOptionsBox" class="card" style="background:var(--bg-elev); margin:0; padding:12px;">
+            <div class="small" style="font-weight:700; color:var(--gold); margin-bottom:8px;">
+              Smart Storyteller Options (BotC)
+            </div>
+            <label class="row small" style="margin-bottom:8px; cursor:pointer;">
+              <input type="checkbox" id="optSmallEvil" style="width:auto;" />
+              <span>Give Evil team info &amp; bluffs in 5–6 player games</span>
+            </label>
+            <div class="row small" style="justify-content:space-between;">
+              <span>Recluse / Spy misregistration:</span>
+              <select id="optMisreg" style="width:auto; padding:6px 10px; font-size:0.85rem;">
+                <option value="0.0">Never (0%)</option>
+                <option value="0.5" selected>Balanced (50%)</option>
+                <option value="1.0">Always (100%)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Seat list -->
+        <div>
+          <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+            <span class="small muted">SEATING ORDER (CLOCKWISE)</span>
+            <button id="shuffleSeatsBtn" class="btn-sm hidden">Shuffle Seats</button>
+          </div>
+          <div id="lobbySeatList"></div>
+        </div>
+
+        <!-- Lobby actions -->
+        <button id="startGameBtn" class="btn-primary btn-full hidden">Start Game</button>
+        <div id="waitingStartNote" class="muted small" style="text-align:center;">
+          Waiting for the room leader to start the game...
+        </div>
+        <button id="leaveLobbyBtn" class="btn-ghost btn-sm btn-full">Leave Table</button>
+      </div>
+    </div>
+
+    <!-- VIEW 3: IN-GAME SCREEN -->
+    <div id="viewGame" class="hidden">
+      <!-- Phase Banner -->
+      <div id="phaseBanner" class="phase-banner">
+        <div>
+          <div id="phaseTitle" style="font-weight:800; font-size:1.05rem;">Night 1</div>
+          <div id="phaseSub" class="small muted">Check your prompt below</div>
+        </div>
+        <div id="phaseRight" style="text-align:right; min-width:92px;"></div>
+      </div>
+
+      <!-- Blackmailed Banner (Town of Javis) -->
+      <div id="blackmailedBanner" class="alert-banner alert-crimson hidden">
+        YOU ARE BLACKMAILED! Do not speak during today's discussion.
+      </div>
+
+      <!-- Secret Role Card (with IRL privacy shield) -->
+      <div id="roleCard" class="role-card shielded">
+        <div class="row" style="justify-content:space-between;">
+          <span class="small muted" style="font-weight:700; letter-spacing:0.04em;">YOUR SECRET ROLE</span>
+          <button id="toggleRoleShieldBtn" class="btn-sm">Tap to Peek</button>
+        </div>
+        <div class="role-hidden-msg muted small" style="margin-top:6px;">
+          Hidden from nearby eyes. Tap <strong>Tap to Peek</strong> when nobody is looking.
+        </div>
+        <div class="role-secret" style="margin-top:6px;">
+          <div class="row" style="flex-wrap:wrap;">
+            <span id="roleNameText" class="role-name"></span>
+            <span id="roleTeamBadge" class="badge"></span>
+            <span id="roleCatBadge" class="badge"></span>
+          </div>
+          <p id="roleAbilityText" class="small" style="margin:6px 0 0; color:#d8e2ef;"></p>
+          <div id="roleExtraInfo" class="stack" style="margin-top:8px; gap:4px;"></div>
+        </div>
+      </div>
+
+      <!-- TAB 1: ACTION -->
+      <div id="tabAction">
+        <div id="actionContainer"></div>
+      </div>
+
+      <!-- TAB 2: TABLE -->
+      <div id="tabTable" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Players Around the Table</span>
+            <span class="badge" id="aliveCountBadge"></span>
+          </div>
+          <div id="tableSeatList"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Public Announcements</div>
+          <div id="publicLogList" class="log-list"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: JOURNAL & NOTES -->
+      <div id="tabJournal" class="hidden">
+        <div class="card">
+          <div class="card-title">Private Game Master Log</div>
+          <div id="privateLogList" class="log-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Personal Notes (Saved on Phone)</div>
+          <textarea id="personalNotes" rows="5" placeholder="Track role claims, suspicions, bluffs..."></textarea>
+        </div>
+        <div id="leaderAbortBox" class="card hidden" style="border-color:rgba(224,82,82,0.4);">
+          <div class="card-title">Room Leader Controls</div>
+          <button id="abortGameBtn" class="btn-evil btn-sm btn-full">Abort Game &amp; Return to Lobby</button>
+        </div>
+      </div>
+
+      <!-- TAB 4: MAFIA CHAT (Town of Javis Mafia only) -->
+      <div id="tabMafia" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Mafia Hideout (Private)</span>
+            <span class="badge badge-evil">Mafia Only</span>
+          </div>
+          <div id="mafiaChatBox" class="chat-box"></div>
+          <div class="row">
+            <input id="mafiaChatInput" type="text" maxlength="280" placeholder="Coordinate your night kill..." />
+            <button id="mafiaChatSendBtn" class="btn-evil">Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- VIEW 4: GAME OVER SCREEN -->
+    <div id="viewGameOver" class="hidden">
+      <div class="card stack" style="border-color:var(--gold);">
+        <div style="text-align:center;">
+          <div class="badge badge-gold" style="margin-bottom:8px;">GAME OVER</div>
+          <div id="winnerHeadline" style="font-size:1.75rem; font-weight:900; color:var(--gold);"></div>
+          <p id="winnerReason" class="muted" style="margin:6px 0 0;"></p>
+        </div>
+
+        <button id="playAgainBtn" class="btn-primary btn-full hidden">Play Again (Same Group)</button>
+        <div id="waitPlayAgain" class="muted small" style="text-align:center;">
+          Waiting for the room leader to start the next round...
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Full Grimoire / Role Reveal</div>
+        <div id="revealSeatList"></div>
+        <div id="revealExtras" class="stack" style="margin-top:12px;"></div>
+      </div>
+
+      <div id="storytellerNotesCard" class="card hidden">
+        <div class="card-title">Autonomous GM Decisions Log</div>
+        <div id="storytellerNotesList" class="log-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Tab Navigation (In-game only) -->
+  <nav id="bottomNav" class="bottom-nav hidden">
+    <div class="bottom-nav-inner">
+      <button class="nav-tab active" data-tab="action">Action</button>
+      <button class="nav-tab" data-tab="table">Table</button>
+      <button class="nav-tab" data-tab="journal">Journal</button>
+      <button class="nav-tab hidden" id="mafiaNavTab" data-tab="mafia">Mafia</button>
+    </div>
+  </nav>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

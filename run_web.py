@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Launch the Autonomous Game Master web app (Local LAN or Cloudflare Tunnel)!
+
+Usage:
+    python3 run_web.py                  # Local Wi-Fi / Hotspot LAN mode
+    python3 run_web.py --tunnel         # Automatic Cloudflare HTTPS Tunnel (works on eduroam!)
+    python3 run_web.py --public-url https://your-tunnel.trycloudflare.com
+    python3 run_web.py --port 8080
+    python3 run_web.py --fresh          # ignore previous saved game state
+    python3 run_web.py --no-browser     # don't auto-open the Town Square TV view
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import signal
+import webbrowser
+from pathlib import Path
+
+from web.lan import detect_lan_ip
+from web.server import GameRoom, start_server
+from web.tunnel import CloudflareTunnel
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_STATE_FILE = HERE / "web_state.json"
+
+
+def print_banner(room: GameRoom) -> None:
+    mode = "Cloudflare Tunnel (HTTPS/WSS)" if room.public_url else "Local LAN"
+    print()
+    print("=" * 66)
+    print(f"  AUTONOMOUS GAME MASTER  —  {mode}")
+    print("=" * 66)
+    print(f"  Players join on phone :  {room.join_url}")
+    print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
+    if room.public_url:
+        print(f"  Public TV view        :  {room.tv_url}")
+    print(f"  Room Code             :  {room.room_code}")
+    print("-" * 66)
+    print("  ZERO-SPOILER MODE: Secret roles are never printed here.")
+    print("  Open the TV view on this screen so players can scan the QR!")
+    print("  Press Ctrl+C to stop the server (game progress is auto-saved).")
+    print("=" * 66)
+    print(flush=True)
+
+
+async def main_async(args: argparse.Namespace) -> None:
+    state_file = DEFAULT_STATE_FILE
+    if args.fresh and state_file.exists():
+        state_file.unlink()
+
+    lan_ip = args.lan_ip or detect_lan_ip()
+    room = GameRoom(
+        lan_ip=lan_ip,
+        port=args.port,
+        public_url=args.public_url,
+        state_file=state_file,
+    )
+    server = await start_server(room, host=args.host, port=args.port)
+
+    tunnel: CloudflareTunnel | None = None
+    if args.tunnel:
+        print("Starting Cloudflare Quick Tunnel (cloudflared)...", flush=True)
+        tunnel = CloudflareTunnel(room.port)
+        try:
+            url = await tunnel.start()
+            room.set_public_url(url)
+            await room.broadcast()
+        except Exception as exc:
+            print(f"\n[ERROR] Could not start Cloudflare Tunnel:\n{exc}\n")
+            server.close()
+            await server.wait_closed()
+            raise SystemExit(1)
+
+    print_banner(room)
+
+    if not args.no_browser:
+        try:
+            webbrowser.open(f"http://127.0.0.1:{room.port}/tv")
+        except Exception:
+            pass
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    try:
+        await stop_event.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if tunnel is not None:
+            await tunnel.stop()
+        server.close()
+        await server.wait_closed()
+        print("\nServer stopped cleanly.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the Autonomous Game Master web server.")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0 for LAN access)")
+    parser.add_argument("--port", type=int, default=8000, help="Port number (default: 8000)")
+    parser.add_argument("--lan-ip", default=None, help="Override detected LAN IP shown in QR code")
+    parser.add_argument(
+        "--tunnel",
+        action="store_true",
+        help="Automatically open a Cloudflare Quick Tunnel (https://*.trycloudflare.com) — bypasses eduroam isolation!",
+    )
+    parser.add_argument(
+        "--public-url",
+        default=None,
+        help="Manually set a public tunnel URL (e.g. https://example.trycloudflare.com) for the QR code",
+    )
+    parser.add_argument("--fresh", action="store_true", help="Start a fresh lobby (clears saved web_state.json)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the TV Town Square page")
+    args = parser.parse_args()
+
+    try:
+        asyncio.run(main_async(args))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

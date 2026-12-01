@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Game Master — Town Square</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="tv-shell">
+    <!-- Header -->
+    <div class="tv-header">
+      <div>
+        <div class="small muted" id="tvGameMode" style="text-transform:uppercase; letter-spacing:0.08em; font-weight:700;">
+          Autonomous Game Master
+        </div>
+        <h1 class="tv-phase-title" id="tvPhaseTitle">Waiting for Players...</h1>
+        <div class="muted" id="tvPhaseSub">Scan the QR code with your phone to take a seat</div>
+      </div>
+
+      <div class="row" style="gap:16px;">
+        <div style="text-align:right;">
+          <div class="conn-pill" style="margin-bottom:6px;">
+            <span class="dot" id="tvConnDot"></span>
+            <span id="tvConnText">Connecting...</span>
+          </div>
+          <div class="small muted">Room <strong style="color:var(--gold);" id="tvRoomCode">----</strong></div>
+        </div>
+        <img id="tvCornerQr" class="tv-qr-mini hidden" src="/qr.png" alt="Join QR" />
+      </div>
+    </div>
+
+    <!-- Main Grid -->
+    <div class="tv-main">
+      <!-- Left: Circular Table / Grimoire -->
+      <div class="card">
+        <div class="card-title">
+          <span id="tvTableHeading">The Table</span>
+          <span class="badge badge-gold" id="tvAliveBadge">0 players</span>
+        </div>
+        <div id="tvTableWrap" class="table-svg-wrap"></div>
+      </div>
+
+      <!-- Right: Dynamic Side Panel (Lobby QR / Live Vote / Announcements / Reveal) -->
+      <div class="stack">
+        <!-- Lobby QR Card -->
+        <div id="tvLobbyCard" class="card tv-qr-card">
+          <img id="tvMainQr" class="tv-qr-img" src="/qr.png" alt="Scan to Join" />
+          <div class="tv-url" id="tvJoinUrl">Loading...</div>
+          <div id="tvJoinHint" class="muted small">
+            Connect to the same Wi-Fi, scan the QR code (or type the address above), and enter your name.
+            <br />
+            <strong>Zero-Spoiler Screen:</strong> Secret roles are never shown here until Game Over.
+          </div>
+        </div>
+
+        <!-- Live Progress / Spotlight Card -->
+        <div id="tvSpotlightCard" class="card hidden"></div>
+
+        <!-- Announcements Feed -->
+        <div id="tvFeedCard" class="card hidden">
+          <div class="card-title">Town Square Announcements</div>
+          <div id="tvFeedList" class="log-list" style="max-height:420px;"></div>
+        </div>
+
+        <!-- Post-Game Reveal Notes -->
+        <div id="tvRevealCard" class="card hidden">
+          <div class="card-title">Game Summary &amp; Autonomous GM Notes</div>
+          <div id="tvRevealDetails" class="stack"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/tv.js"></script>
+</body>
+</html>
