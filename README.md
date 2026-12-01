@@ -17,6 +17,11 @@ Play IRL when your Game Master isn't there. Works 100% offline on local Wi-Fi (o
    pip install -r requirements.txt
    ```
 2. Start the server on one laptop/PC:
+   - **Solo Testing Mode (pre-populated table with bots — default 6 bots):**
+     ```bash
+     python3 run_web.py --demo
+     ```
+     *(Use `--demo 8` for 8 bots, or click `+ Bot` / `- Bot` in the lobby.)*
    - **Home Wi-Fi / Phone Hotspot:**
      ```bash
      python3 run_web.py

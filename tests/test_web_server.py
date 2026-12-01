@@ -231,3 +231,84 @@ def test_websocket_javis_lobby_and_mafia_chat(tmp_path):
             await server.wait_closed()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("game_type", ["botc", "javis"])
+def test_demo_mode_solo_human_vs_populated_bots(game_type):
+    """A single human joins a pre-populated 6-bot table and plays a complete round smoothly."""
+    async def run():
+        room = GameRoom(
+            lan_ip="127.0.0.1",
+            port=0,
+            demo_mode=True,
+            demo_bots=6,
+            rng=random.Random(123),
+        )
+        server = await start_server(room, host="127.0.0.1", port=0)
+        ws_url = f"ws://127.0.0.1:{room.port}/ws"
+
+        try:
+            async with websockets.connect(ws_url) as ws:
+                await ws.send(json.dumps({"type": "hello", "role": "player"}))
+                st0 = await _recv_until_state(ws)
+                assert st0["room"]["demo_mode"] is True
+                assert len(st0["room"]["lobby_players"]) == 6
+
+                # Solo human joins -> placed at Seat 1 and promoted to Leader!
+                await ws.send(json.dumps({"type": "join", "name": "Tobias"}))
+                st = await _recv_until_state(ws, lambda m: m["my_id"] is not None)
+                assert st["is_leader"] is True
+                assert st["room"]["lobby_players"][0]["name"] == "Tobias"
+                assert len(st["room"]["lobby_players"]) == 7
+
+                # Add & remove a bot via lobby buttons
+                await ws.send(json.dumps({"type": "add_bot"}))
+                st = await _recv_until_state(ws, lambda m: len(m["room"]["lobby_players"]) == 8)
+                await ws.send(json.dumps({"type": "remove_bot"}))
+                st = await _recv_until_state(ws, lambda m: len(m["room"]["lobby_players"]) == 7)
+
+                # Switch game mode and Start!
+                await ws.send(json.dumps({"type": "set_config", "game_type": game_type}))
+                await ws.send(json.dumps({"type": "start_game"}))
+                st = await _recv_until_state(ws, lambda m: m["game"] is not None)
+                assert st["game"]["phase"] == "night_actions"
+                # All 6 bots already submitted automatically -> progress should show 6 / 7!
+                assert st["game"]["progress"]["done"] == 6
+
+                # Human submits Night 1 action -> immediately resolves to night_results!
+                act = st["private"]["action"]
+                if act["type"] == "decoy":
+                    await ws.send(json.dumps({"type": "night_action", "targets": [], "skip": True}))
+                elif act["type"] == "toggle_self":
+                    await ws.send(json.dumps({"type": "night_action", "mode": "skip", "skip": True}))
+                elif act["type"] == "ars_action":
+                    await ws.send(json.dumps({"type": "night_action", "mode": "douse", "targets": [act["allowed"][0]]}))
+                else:
+                    picks = act["picks"]
+                    allowed = act["allowed"]
+                    if act.get("first_excludes_self"):
+                        first = next(p for p in allowed if p != st["my_id"])
+                        chosen = [first, allowed[0]]
+                    else:
+                        chosen = allowed[:picks]
+                    await ws.send(json.dumps({"type": "night_action", "targets": chosen}))
+
+                st = await _recv_until_state(ws, lambda m: m["game"]["phase"] == "night_results")
+                # Human clicks Ready for Day -> bots already ready -> immediately enters Day 1!
+                await ws.send(json.dumps({"type": "ready_dawn"}))
+                target_day_phase = "day_discussion" if game_type == "botc" else "day_nominations"
+                st = await _recv_until_state(ws, lambda m: m["game"]["phase"] == target_day_phase)
+                assert st["game"]["day"] == 1
+
+                # Test Demo Bot Nominate button!
+                await ws.send(json.dumps({"type": "demo_bot_nominate"}))
+                st = await _recv_until_state(
+                    ws,
+                    lambda m: m["game"]["phase"] in ("day_vote", "day_trial", "night_actions", "game_over"),
+                )
+                assert st["game"]["phase"] in ("day_vote", "day_trial", "night_actions", "game_over")
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())

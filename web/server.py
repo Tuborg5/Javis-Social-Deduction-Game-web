@@ -32,6 +32,7 @@ from typing import Any
 import websockets
 
 from web.botc_engine import MAX_PLAYERS as BOTC_MAX, MIN_PLAYERS as BOTC_MIN, BotcEngine
+from web.bots import next_bot_name, run_bot_turns, trigger_bot_nomination
 from web.javis_engine import MAX_PLAYERS as JAVIS_MAX, MIN_PLAYERS as JAVIS_MIN, JavisEngine
 from web.lan import detect_lan_ip, make_qr_png
 
@@ -65,12 +66,15 @@ class GameRoom:
         public_url: str | None = None,
         state_file: str | Path | None = None,
         rng: random.Random | None = None,
+        demo_mode: bool = False,
+        demo_bots: int = 0,
     ):
         self.lan_ip = lan_ip or detect_lan_ip()
         self.port = port
         self.public_url: str | None = public_url.rstrip("/") if public_url else None
         self.state_file = Path(state_file) if state_file else None
         self.rng = rng
+        self.demo_mode: bool = bool(demo_mode or demo_bots > 0)
 
         self.room_code: str = _gen_room_code()
         self.game_type: str = "botc"  # "botc" | "javis"
@@ -80,7 +84,7 @@ class GameRoom:
         }
 
         # Lobby members (preserved across rounds so the same group can replay instantly)
-        self.lobby_players: list[dict[str, str]] = []  # [{id, name, token}]
+        self.lobby_players: list[dict[str, Any]] = []  # [{id, name, token, is_bot?}]
         self.leader_id: str | None = None
         self.next_player_num: int = 1
 
@@ -97,6 +101,10 @@ class GameRoom:
 
         if self.state_file and self.state_file.exists():
             self._load()
+
+        if demo_bots > 0 and not self.lobby_players and self.engine is None:
+            for _ in range(min(demo_bots, BOTC_MAX - 1)):
+                self.add_bot_player()
 
     @property
     def join_url(self) -> str:
@@ -196,6 +204,31 @@ class GameRoom:
             if meta.get("role") == "player" and meta.get("player_id")
         }
 
+    def bot_ids(self) -> set[str]:
+        return {p["id"] for p in self.lobby_players if p.get("is_bot")}
+
+    def add_bot_player(self) -> dict[str, Any]:
+        if self.engine is not None:
+            raise ValueError("Cannot add bots after game has started.")
+        max_p = BOTC_MAX if self.game_type == "botc" else JAVIS_MAX
+        if len(self.lobby_players) >= max_p:
+            raise ValueError(f"Lobby is full (max {max_p} players).")
+        pid = f"p{self.next_player_num}"
+        self.next_player_num += 1
+        name = next_bot_name({p["name"] for p in self.lobby_players})
+        bot = {"id": pid, "name": name, "token": secrets.token_urlsafe(12), "is_bot": True}
+        self.lobby_players.append(bot)
+        return bot
+
+    def remove_bot_player(self) -> None:
+        if self.engine is not None:
+            raise ValueError("Cannot remove bots after game has started.")
+        for i in range(len(self.lobby_players) - 1, -1, -1):
+            if self.lobby_players[i].get("is_bot"):
+                self.lobby_players.pop(i)
+                return
+        raise ValueError("No bots to remove.")
+
     def room_public_payload(self) -> dict[str, Any]:
         connected = self.connected_player_ids()
         min_p = BOTC_MIN if self.game_type == "botc" else JAVIS_MIN
@@ -205,6 +238,7 @@ class GameRoom:
             "join_url": self.join_url,
             "tv_url": self.tv_url,
             "is_tunneled": bool(self.public_url),
+            "demo_mode": self.demo_mode,
             "game_type": self.game_type,
             "config": dict(self.config),
             "in_game": self.engine is not None,
@@ -216,7 +250,8 @@ class GameRoom:
                     "id": p["id"],
                     "seat": idx + 1,
                     "name": p["name"],
-                    "connected": p["id"] in connected,
+                    "connected": True if p.get("is_bot") else (p["id"] in connected),
+                    "is_bot": bool(p.get("is_bot")),
                     "is_leader": p["id"] == self.leader_id,
                 }
                 for idx, p in enumerate(self.lobby_players)
@@ -295,6 +330,22 @@ class GameRoom:
             elif action == "kick_player":
                 self._require_leader(pid)
                 self._act_kick_player(msg)
+            elif action == "add_bot":
+                self._require_leader(pid)
+                if not self.demo_mode:
+                    raise ValueError("Bots are only available in demo mode.")
+                self.add_bot_player()
+            elif action == "remove_bot":
+                self._require_leader(pid)
+                if not self.demo_mode:
+                    raise ValueError("Bots are only available in demo mode.")
+                self.remove_bot_player()
+            elif action == "demo_bot_nominate":
+                self._require_leader(pid)
+                if not self.demo_mode or self.engine is None:
+                    raise ValueError("Demo bot nomination is only available during a demo game.")
+                if not trigger_bot_nomination(self.engine, self.bot_ids(), self.rng):
+                    raise ValueError("No bot can nominate right now.")
             elif action == "start_game":
                 self._require_leader(pid)
                 self._act_start_game()
@@ -306,6 +357,8 @@ class GameRoom:
                 self._act_abort_game()
             else:
                 self._dispatch_game_action(pid, action, msg)
+                if self.demo_mode and self.engine is not None:
+                    run_bot_turns(self.engine, self.bot_ids(), self.rng)
 
             self._save()
             await self.broadcast()
@@ -338,9 +391,15 @@ class GameRoom:
         pid = f"p{self.next_player_num}"
         self.next_player_num += 1
         token = secrets.token_urlsafe(18)
-        self.lobby_players.append({"id": pid, "name": name, "token": token})
-        if self.leader_id is None:
+        entry = {"id": pid, "name": name, "token": token, "is_bot": False}
+        # In demo mode, put the first real human at Seat 1 and make them Room Leader!
+        if self.demo_mode and (self.leader_id is None or self.leader_id in self.bot_ids()):
+            self.lobby_players.insert(0, entry)
             self.leader_id = pid
+        else:
+            self.lobby_players.append(entry)
+            if self.leader_id is None:
+                self.leader_id = pid
 
         meta["player_id"] = pid
         self._save()
@@ -353,7 +412,8 @@ class GameRoom:
         self.lobby_players = [p for p in self.lobby_players if p["id"] != pid]
         meta["player_id"] = None
         if self.leader_id == pid:
-            self.leader_id = self.lobby_players[0]["id"] if self.lobby_players else None
+            humans = [p["id"] for p in self.lobby_players if not p.get("is_bot")]
+            self.leader_id = humans[0] if humans else (self.lobby_players[0]["id"] if self.lobby_players else None)
 
     def _act_set_config(self, msg: dict[str, Any]) -> None:
         if self.engine is not None:
@@ -412,6 +472,9 @@ class GameRoom:
             )
         else:
             self.engine = JavisEngine(players, rng=self.rng)
+
+        if self.demo_mode:
+            run_bot_turns(self.engine, self.bot_ids(), self.rng)
 
     def _act_play_again(self) -> None:
         if self.engine is None or self.engine.phase != "game_over":

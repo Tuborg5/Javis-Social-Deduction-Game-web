@@ -28,27 +28,41 @@ DEFAULT_STATE_FILE = HERE / "web_state.json"
 
 
 def print_banner(room: GameRoom) -> None:
-    mode = "Cloudflare Tunnel (HTTPS/WSS)" if room.public_url else "Local LAN"
+    if room.demo_mode:
+        mode = f"DEMO TESTING MODE ({len(room.bot_ids())} Bots Pre-Seated)"
+    elif room.public_url:
+        mode = "Cloudflare Tunnel (HTTPS/WSS)"
+    else:
+        mode = "Local LAN"
     print()
     print("=" * 66)
     print(f"  AUTONOMOUS GAME MASTER  —  {mode}")
     print("=" * 66)
-    print(f"  Players join on phone :  {room.join_url}")
-    print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
-    if room.public_url:
-        print(f"  Public TV view        :  {room.tv_url}")
+    if room.demo_mode:
+        print(f"  Play solo right here  :  http://127.0.0.1:{room.port}/")
+        print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
+    else:
+        print(f"  Players join on phone :  {room.join_url}")
+        print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
+        if room.public_url:
+            print(f"  Public TV view        :  {room.tv_url}")
     print(f"  Room Code             :  {room.room_code}")
     print("-" * 66)
-    print("  ZERO-SPOILER MODE: Secret roles are never printed here.")
-    print("  Open the TV view on this screen so players can scan the QR!")
-    print("  Press Ctrl+C to stop the server (game progress is auto-saved).")
+    if room.demo_mode:
+        print("  Enter your name to take Seat #1 as Leader, then click Start!")
+        print("  Bots will automatically play nights, votes, and trials with you.")
+    else:
+        print("  ZERO-SPOILER MODE: Secret roles are never printed here.")
+        print("  Open the TV view on this screen so players can scan the QR!")
+    print("  Press Ctrl+C to stop the server.")
     print("=" * 66)
     print(flush=True)
 
 
 async def main_async(args: argparse.Namespace) -> None:
-    state_file = DEFAULT_STATE_FILE
-    if args.fresh and state_file.exists():
+    is_demo = args.demo is not None
+    state_file = None if is_demo else DEFAULT_STATE_FILE
+    if state_file and args.fresh and state_file.exists():
         state_file.unlink()
 
     lan_ip = args.lan_ip or detect_lan_ip()
@@ -57,6 +71,8 @@ async def main_async(args: argparse.Namespace) -> None:
         port=args.port,
         public_url=args.public_url,
         state_file=state_file,
+        demo_mode=is_demo,
+        demo_bots=args.demo or 0,
     )
     server = await start_server(room, host=args.host, port=args.port)
 
@@ -78,7 +94,8 @@ async def main_async(args: argparse.Namespace) -> None:
 
     if not args.no_browser:
         try:
-            webbrowser.open(f"http://127.0.0.1:{room.port}/tv")
+            open_url = f"http://127.0.0.1:{room.port}/" if is_demo else f"http://127.0.0.1:{room.port}/tv"
+            webbrowser.open(open_url)
         except Exception:
             pass
 
@@ -116,6 +133,14 @@ def main() -> None:
         "--public-url",
         default=None,
         help="Manually set a public tunnel URL (e.g. https://example.trycloudflare.com) for the QR code",
+    )
+    parser.add_argument(
+        "--demo",
+        nargs="?",
+        const=6,
+        type=int,
+        default=None,
+        help="Start in solo testing mode with N pre-populated bot players (default: 6 bots -> 7p table with you)",
     )
     parser.add_argument("--fresh", action="store_true", help="Start a fresh lobby (clears saved web_state.json)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the TV Town Square page")

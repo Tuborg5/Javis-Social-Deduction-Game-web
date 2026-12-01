@@ -134,6 +134,8 @@
     send({ type: "set_config", misregister_prob: parseFloat(e.target.value) });
   });
   $("shuffleSeatsBtn").addEventListener("click", () => send({ type: "shuffle_seats" }));
+  $("addBotBtn").addEventListener("click", () => send({ type: "add_bot" }));
+  $("removeBotBtn").addEventListener("click", () => send({ type: "remove_bot" }));
   $("startGameBtn").addEventListener("click", () => send({ type: "start_game" }));
   $("leaveLobbyBtn").addEventListener("click", () => {
     localStorage.removeItem(TOKEN_KEY);
@@ -269,6 +271,8 @@
 
     $("leaderConfigPanel").classList.toggle("hidden", !isLeader);
     $("shuffleSeatsBtn").classList.toggle("hidden", !isLeader);
+    $("addBotBtn").classList.toggle("hidden", !(isLeader && room.demo_mode));
+    $("removeBotBtn").classList.toggle("hidden", !(isLeader && room.demo_mode));
     $("startGameBtn").classList.toggle("hidden", !isLeader);
     $("waitingStartNote").classList.toggle("hidden", isLeader);
 
@@ -291,6 +295,7 @@
       .map((p, idx) => {
         const youTag = p.id === myId ? `<span class="badge badge-gold">You</span>` : "";
         const leadTag = p.is_leader ? `<span class="badge badge-blue">Leader</span>` : "";
+        const botTag = p.is_bot ? `<span class="badge badge-purple">Bot</span>` : "";
         const dot = `<span class="dot ${p.connected ? "online" : "offline"}"></span>`;
         const controls = isLeader
           ? `<div class="row" style="gap:4px;">
@@ -304,7 +309,7 @@
             <div class="row">
               ${dot}
               <strong>#${p.seat} ${esc(p.name)}</strong>
-              ${youTag} ${leadTag}
+              ${youTag} ${leadTag} ${botTag}
             </div>
             ${controls}
           </div>`;
@@ -624,6 +629,9 @@
              ${action.end_day_ready ? "Voted to End Day (Tap to Undo)" : "Ready to End Day & Execute"}
            </button>`
         : `<div class="muted small" style="text-align:center;">Living players decide when to end the day.</div>`;
+      const demoNomBtn = isLeader && appState.room.demo_mode
+        ? `<button id="demoBotNomBtn" class="btn-blue btn-sm btn-full">🤖 Demo: Let a Bot Nominate</button>`
+        : "";
       const forceEndBtn = isLeader
         ? `<button id="forceEndDayBtn" class="btn-ghost btn-sm btn-full">Leader: End Day &amp; Execute Now</button>`
         : "";
@@ -634,6 +642,7 @@
         ${slayerHtml}
         <div class="card stack">
           <div class="card-title">Finish Day ${game.day}</div>
+          ${demoNomBtn}
           ${endDayBtn}
           ${forceEndBtn}
         </div>`;
@@ -662,6 +671,9 @@
           slayerOpen = false;
           slayerTarget = null;
         });
+      }
+      if ($("demoBotNomBtn")) {
+        $("demoBotNomBtn").addEventListener("click", () => send({ type: "demo_bot_nominate" }));
       }
       if ($("endDayReadyBtn")) {
         $("endDayReadyBtn").addEventListener("click", () => send({ type: "end_day_ready" }));
@@ -738,6 +750,9 @@
         })
         .join("");
       const skipCount = counts["skip"] || 0;
+      const demoJNomBtn = isLeader && appState.room.demo_mode
+        ? `<button id="demoBotNomBtn" class="btn-blue btn-sm btn-full">🤖 Demo: Let Bots Nominate Someone</button>`
+        : "";
 
       container.innerHTML = `
         <div class="card stack">
@@ -751,9 +766,11 @@
           <button id="jnomSkipBtn" class="btn-full ${action.my_choice === "skip" ? "btn-blue" : "btn-ghost"}" ${!action.is_alive ? "disabled" : ""}>
             Skip to Night (${skipCount}/${nom.needed})
           </button>
+          ${demoJNomBtn}
         </div>`;
 
       if ($("revealMayorBtn")) $("revealMayorBtn").addEventListener("click", () => send({ type: "reveal_mayor" }));
+      if ($("demoBotNomBtn")) $("demoBotNomBtn").addEventListener("click", () => send({ type: "demo_bot_nominate" }));
       container.querySelectorAll("[data-jnom]").forEach((b) => {
         b.addEventListener("click", () => send({ type: "nominate", target_id: b.dataset.jnom }));
       });
