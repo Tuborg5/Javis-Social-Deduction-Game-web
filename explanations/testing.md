@@ -36,8 +36,8 @@ def test_botc_baron_adds_two_outsiders(players):
 In the terminal, from the project folder:
 
 ```
-pip install -r requirements.txt
-python -m pytest
+uv sync
+uv run pytest
 ```
 
 In Rider: right-click the `tests` folder and choose **Run 'pytest in tests'**. Green means pass, red means fail.

@@ -12,23 +12,23 @@ Play IRL when your Game Master isn't there. Works 100% offline on local Wi-Fi (o
 
 ### Quick Start
 
-1. Install Python 3.10+ and the packages:
+1. Install Python 3.10+ and [uv](https://docs.astral.sh/uv/), then sync the project dependencies:
    ```bash
-   pip install -r requirements.txt
+   uv sync
    ```
 2. Start the server on one laptop/PC:
    - **Solo Testing Mode (pre-populated table with bots — default 6 bots):**
      ```bash
-     python3 run_web.py --demo
+     uv run run-web --demo
      ```
      *(Use `--demo 8` for 8 bots, or click `+ Bot` / `- Bot` in the lobby.)*
    - **Home Wi-Fi / Phone Hotspot:**
      ```bash
-     python3 run_web.py
+     uv run run-web
      ```
    - **Campus Wi-Fi / `eduroam` (Cloudflare HTTPS Tunnel — bypasses Wi-Fi client isolation & firewall):**
      ```bash
-     python3 run_web.py --tunnel
+     uv run run-web --tunnel
      ```
    Optional flags: `--port 8080`, `--lan-ip 192.168.x.x`, `--public-url https://...`, `--fresh` (clear saved session), `--no-browser`.
 3. Your browser opens the **Public Town Square (`/tv`)** with a big **QR code** (zero spoilers — safe to leave on a TV or laptop even if you're playing!).
@@ -61,16 +61,16 @@ A Discord interface for the game. The narrator opens a lobby, players click **Jo
 
 ### Run the Discord Bot
 
-1. Install Python 3.10+ and the packages:
+1. Install Python 3.10+ and [uv](https://docs.astral.sh/uv/), then sync the project dependencies:
    ```
-   pip install -r requirements.txt
+   uv sync
    ```
 2. Create a bot at https://discord.com/developers/applications (New Application, then the **Bot** tab, then **Reset Token** and copy it).
 3. Put the token in `discordbot.env` in the folder **above** this one, written as `DISCORD_TOKEN=your-token`. See `.env.example` for the format. Never put the token in code or share that file.
 4. Invite the bot: **OAuth2 > URL Generator**, tick `bot` and `applications.commands`, permissions `Send Messages`, `Create Private Threads`, `Send Messages in Threads` and `Manage Threads`, then open the link. The thread permissions are for the Mafia's private chat.
 5. Start it:
    ```
-   python bot.py
+   uv run bot
    ```
 
 Tip: put your server ID in `GUILD_ID` (right-click the server with Developer Mode on, then Copy Server ID) so the commands appear right away.

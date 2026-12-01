@@ -104,7 +104,11 @@ async def endgame(interaction: discord.Interaction, winner: str = "none"):
         await interaction.response.send_message("No game here.", ephemeral=True)
 
 
-if __name__ == "__main__":
+def main() -> None:
     if not TOKEN:
         raise SystemExit(f"Set DISCORD_TOKEN in {os.path.normpath(ENV_FILE)}")
     bot.run(TOKEN)
+
+
+if __name__ == "__main__":
+    main()
