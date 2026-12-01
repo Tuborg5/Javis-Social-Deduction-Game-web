@@ -1,8 +1,60 @@
-# Town of Javis + Blood on the Clocktower - Discord bot
+# Town of Javis + Blood on the Clocktower
+
+Includes **two ways to play**:
+1. **Autonomous Game Master (Local LAN Web App)** — No human GM needed! Run on one laptop/PC, everyone scans a QR code on their phone, and the app runs all 22 Trouble Brewing roles (with Option 1 Smart Storyteller rules) or all 25 Town of Javis roles automatically.
+2. **Discord Bot** — Human narrator / Storyteller interface via Discord slash commands.
+
+---
+
+## Autonomous Game Master (Local Web App — No Human GM)
+
+Play IRL when your Game Master isn't there. Works 100% offline on local Wi-Fi (or a phone hotspot).
+
+### Quick Start
+
+1. Install Python 3.10+ and the packages:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Start the server on one laptop/PC:
+   - **Home Wi-Fi / Phone Hotspot:**
+     ```bash
+     python3 run_web.py
+     ```
+   - **Campus Wi-Fi / `eduroam` (Cloudflare HTTPS Tunnel — bypasses Wi-Fi client isolation & firewall):**
+     ```bash
+     python3 run_web.py --tunnel
+     ```
+   Optional flags: `--port 8080`, `--lan-ip 192.168.x.x`, `--public-url https://...`, `--fresh` (clear saved session), `--no-browser`.
+3. Your browser opens the **Public Town Square (`/tv`)** with a big **QR code** (zero spoilers — safe to leave on a TV or laptop even if you're playing!).
+4. Everyone on the same Wi-Fi scans the QR code on their phone (`http://<your-lan-ip>:8000/`), enters their name, and plays directly in Safari/Chrome.
+
+### What It Automates
+
+- **Blood on the Clocktower (Trouble Brewing, 5–15 players):**
+  - All 22 roles (`Washerwoman`, `Librarian`, `Investigator`, `Chef`, `Empath`, `Fortune Teller`, `Undertaker`, `Monk`, `Ravenkeeper`, `Virgin`, `Slayer`, `Soldier`, `Mayor`, `Butler`, `Drunk`, `Recluse`, `Saint`, `Poisoner`, `Spy`, `Scarlet Woman`, `Baron`, `Imp`).
+  - **Option 1 Smart Rules:** plausible misinformation for Drunk/Poisoned players, configurable Recluse/Spy misregistration, Mayor night-kill bounces, and Imp self-kill star-pass (Scarlet Woman priority).
+  - Parallel 2-stage nights with **decoy ready buttons** so nobody can tell who has an active night ability, live public voting with Butler master enforcement & ghost votes, and automatic win detection.
+- **Town of Javis (25 roles, 6–15 players):**
+  - Deterministic Town of Salem night resolution (`Control/Setup → Buffs/Utility → Killing → Information`), private Mafia chat right on players' phones, Cupid Lovebirds, Jailor executions, Witch redirects, Veteran alerts, Arsonist douse/ignite, Poison + cures, Amnesiac remembering, Mayor reveal & weighted votes, secret trials, and Mafia Support promotion if all Mafia killers die.
+- **IRL-Friendly Features:** Tap-to-peek role privacy shield, automatic phone reconnect via `localStorage`, personal notes scratchpad, and atomic save-to-disk (`web_state.json`) for crash recovery.
+
+### Web App Files
+
+- `run_web.py`: CLI launcher for the local LAN web app.
+- `web/botc_engine.py`: Autonomous Blood on the Clocktower (Trouble Brewing) Storyteller engine.
+- `web/javis_engine.py`: Autonomous Town of Javis Game Master engine.
+- `web/server.py`: Single-port HTTP + WebSocket server with strict zero-spoiler state separation.
+- `web/lan.py`: LAN IP auto-detection and in-memory QR code PNG generation.
+- `web/static/`: Offline mobile player UI (`index.html`, `app.js`, `styles.css`) and public Town Square TV display (`tv.html`, `tv.js`).
+
+---
+
+## Discord Bot (Human Narrator / Storyteller)
 
 A Discord interface for the game. The narrator opens a lobby, players click **Join**, and when the narrator clicks **Start** each player gets their role by DM. The narrator gets the night order.
 
-## Run it
+### Run the Discord Bot
 
 1. Install Python 3.10+ and the packages:
    ```
