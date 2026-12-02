@@ -2,9 +2,9 @@
 
 ## Running the bot
 
-1. `pip install -r requirements.txt`
+1. Install [uv](https://docs.astral.sh/uv/) and run `uv sync` from the project folder. This installs the app and test dependencies from `pyproject.toml` and `uv.lock`.
 2. Put your bot token in `discordbot.env` in the folder **above** the project folder, as `DISCORD_TOKEN=your-token`. It sits outside the project so it never ends up on GitHub.
-3. `python bot.py`
+3. `uv run bot`
 
 The main [README](../README.md) shows how to create the bot on Discord and invite it to a server.
 
