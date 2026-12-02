@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Autonomous Game Master — Player</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body>
   <div id="toast" class="toast hidden"></div>
@@ -22,29 +22,40 @@
       </div>
     </div>
 
-    <!-- VIEW 1: JOIN SCREEN -->
-    <div id="viewJoin" class="hidden">
+    <!-- VIEW 1: LOGIN / JOIN SCREEN -->
+    <div id="viewJoin">
       <div class="card stack">
-        <div class="card-title">Join the Table</div>
-        <p class="muted" style="margin:0;">
-          Enter your name to take a seat. Your secret role and night prompts will appear right here on your phone.
-        </p>
-        <input id="joinNameInput" type="text" maxlength="20" placeholder="Your name (e.g. Alice)" autocomplete="off" />
-        <button id="joinBtn" class="btn-primary btn-full">Take a Seat</button>
-        <div id="joinBlockedNote" class="alert-banner alert-crimson hidden">
-          A game is currently in progress. Wait for the next round to join!
-        </div>
-      </div>
-
-      <div class="card">
         <div class="card-title">
-          <span>Host / Table Screen</span>
-          <span class="badge" id="joinRoomCode">----</span>
+          <span>Join Game</span>
+          <span class="badge badge-gold">Invite Only</span>
         </div>
-        <p class="muted small" style="margin:0 0 10px;">
-          Want a shared Town Square display with QR code and seating circle on a laptop or TV?
+        <p class="muted" style="margin:0;">
+          Enter the <strong>4-letter room code</strong> shown on the Host's screen and your name to take a seat.
         </p>
-        <a href="/tv" target="_blank" class="btn btn-full">Open Public Town Square (/tv)</a>
+
+        <div id="joinCodeGroup" class="stack" style="gap:6px;">
+          <label for="joinCodeInput" class="small muted" style="font-weight:700; letter-spacing:0.06em;">ROOM CODE</label>
+          <input
+            id="joinCodeInput"
+            type="text"
+            maxlength="4"
+            placeholder="ABCD"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            style="text-transform:uppercase; letter-spacing:0.35em; font-size:1.5rem; font-weight:900; text-align:center; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+          />
+        </div>
+
+        <div class="stack" style="gap:6px;">
+          <label for="joinNameInput" class="small muted" style="font-weight:700; letter-spacing:0.06em;">YOUR NAME</label>
+          <input id="joinNameInput" type="text" maxlength="20" placeholder="e.g. Alice" autocomplete="off" />
+        </div>
+
+        <button id="joinBtn" class="btn-primary btn-full">Enter Table</button>
+        <div id="joinBlockedNote" class="alert-banner alert-crimson hidden">
+          A game is currently in progress. Wait for the Host to open the next round!
+        </div>
       </div>
     </div>
 
@@ -107,7 +118,7 @@
         <!-- Lobby actions -->
         <button id="startGameBtn" class="btn-primary btn-full hidden">Start Game</button>
         <div id="waitingStartNote" class="muted small" style="text-align:center;">
-          Waiting for the room leader to start the game...
+          Waiting for the Host to start the game...
         </div>
         <button id="leaveLobbyBtn" class="btn-ghost btn-sm btn-full">Leave Table</button>
       </div>
@@ -212,7 +223,7 @@
 
         <button id="playAgainBtn" class="btn-primary btn-full hidden">Play Again (Same Group)</button>
         <div id="waitPlayAgain" class="muted small" style="text-align:center;">
-          Waiting for the room leader to start the next round...
+          Waiting for the Host to start the next round...
         </div>
       </div>
 
@@ -239,6 +250,6 @@
     </div>
   </nav>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

@@ -60,6 +60,7 @@
     const { room, game } = state;
 
     $("tvRoomCode").textContent = room.room_code;
+    $("tvLobbyCode").textContent = room.room_code;
     $("tvJoinUrl").textContent = room.join_url;
     if (room.join_url && room.join_url !== lastQrUrl) {
       lastQrUrl = room.join_url;

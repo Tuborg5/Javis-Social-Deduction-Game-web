@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Launch the Autonomous Game Master web app (Local LAN or Cloudflare Tunnel)!
+Launch Jarvis Game Suite (Autonomous Game Master + Host GM Console)!
 
 Usage:
-    python3 run_web.py                  # Local Wi-Fi / Hotspot LAN mode
-    python3 run_web.py --tunnel         # Automatic Cloudflare HTTPS Tunnel (works on eduroam!)
-    python3 run_web.py --public-url https://your-tunnel.trycloudflare.com
-    python3 run_web.py --port 8080
-    python3 run_web.py --fresh          # ignore previous saved game state
-    python3 run_web.py --no-browser     # don't auto-open the Town Square TV view
+    python3 run_web.py                  # Permanent domain: https://play.jarvisgamesuite.dk (Host Console on localhost)
+    python3 run_web.py --local          # Local LAN / Phone Hotspot mode (no domain)
+    python3 run_web.py --demo           # Solo testing mode with 6 pre-populated bots
+    python3 run_web.py --tunnel         # Quick Cloudflare trycloudflare.com tunnel
+    python3 run_web.py --public-url URL # Override public URL
+    python3 run_web.py --fresh          # Start a fresh lobby (clears web_state.json)
+    python3 run_web.py --no-browser     # Don't auto-open browser
 """
 
 from __future__ import annotations
@@ -25,37 +26,37 @@ from web.tunnel import CloudflareTunnel
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_STATE_FILE = HERE / "web_state.json"
+DEFAULT_PUBLIC_URL = "https://play.jarvisgamesuite.dk"
 
 
 def print_banner(room: GameRoom) -> None:
     if room.demo_mode:
         mode = f"DEMO TESTING MODE ({len(room.bot_ids())} Bots Pre-Seated)"
     elif room.public_url:
-        mode = "Cloudflare Tunnel (HTTPS/WSS)"
+        mode = "Host GM Mode (Public Domain + 4-Letter Code)"
     else:
-        mode = "Local LAN"
+        mode = "Host GM Mode (Local LAN + 4-Letter Code)"
     print()
-    print("=" * 66)
-    print(f"  AUTONOMOUS GAME MASTER  —  {mode}")
-    print("=" * 66)
+    print("=" * 68)
+    print(f"  JARVIS GAME SUITE  —  {mode}")
+    print("=" * 68)
     if room.demo_mode:
         print(f"  Play solo right here  :  http://127.0.0.1:{room.port}/")
+        print(f"  Host GM Console       :  http://127.0.0.1:{room.port}/host")
         print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
     else:
-        print(f"  Players join on phone :  {room.join_url}")
-        print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
-        if room.public_url:
-            print(f"  Public TV view        :  {room.tv_url}")
-    print(f"  Room Code             :  {room.room_code}")
-    print("-" * 66)
+        print(f"  HOST GM CONSOLE       :  http://127.0.0.1:{room.port}/host   (localhost only)")
+        print(f"  Public TV Display     :  http://127.0.0.1:{room.port}/tv     (zero spoilers)")
+        print(f"  Players Join URL      :  {room.join_url}")
+    print(f"  4-Letter Room Code    :  {room.room_code}")
+    print("-" * 68)
     if room.demo_mode:
-        print("  Enter your name to take Seat #1 as Leader, then click Start!")
-        print("  Bots will automatically play nights, votes, and trials with you.")
+        print("  Enter your name to take Seat #1, then click Start!")
     else:
-        print("  ZERO-SPOILER MODE: Secret roles are never printed here.")
-        print("  Open the TV view on this screen so players can scan the QR!")
+        print("  SECURITY: Players MUST enter the 4-letter Room Code above to join.")
+        print("  HOST CONTROL: Only http://127.0.0.1/host can start & control games.")
     print("  Press Ctrl+C to stop the server.")
-    print("=" * 66)
+    print("=" * 68)
     print(flush=True)
 
 
@@ -66,10 +67,19 @@ async def main_async(args: argparse.Namespace) -> None:
         state_file.unlink()
 
     lan_ip = args.lan_ip or detect_lan_ip()
+
+    # Default to the permanent domain play.jarvisgamesuite.dk unless --local, --demo, or --tunnel
+    if args.public_url is not None:
+        public_url = args.public_url
+    elif args.local or is_demo or args.tunnel:
+        public_url = None
+    else:
+        public_url = DEFAULT_PUBLIC_URL
+
     room = GameRoom(
         lan_ip=lan_ip,
         port=args.port,
-        public_url=args.public_url,
+        public_url=public_url,
         state_file=state_file,
         demo_mode=is_demo,
         demo_bots=args.demo or 0,
@@ -94,7 +104,7 @@ async def main_async(args: argparse.Namespace) -> None:
 
     if not args.no_browser:
         try:
-            open_url = f"http://127.0.0.1:{room.port}/" if is_demo else f"http://127.0.0.1:{room.port}/tv"
+            open_url = f"http://127.0.0.1:{room.port}/" if is_demo else f"http://127.0.0.1:{room.port}/host"
             webbrowser.open(open_url)
         except Exception:
             pass
@@ -120,19 +130,24 @@ async def main_async(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the Autonomous Game Master web server.")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0 for LAN access)")
+    parser = argparse.ArgumentParser(description="Run the Jarvis Game Suite web server.")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="Port number (default: 8000)")
-    parser.add_argument("--lan-ip", default=None, help="Override detected LAN IP shown in QR code")
+    parser.add_argument("--lan-ip", default=None, help="Override detected LAN IP")
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Use local LAN IP instead of the default https://play.jarvisgamesuite.dk domain",
+    )
     parser.add_argument(
         "--tunnel",
         action="store_true",
-        help="Automatically open a Cloudflare Quick Tunnel (https://*.trycloudflare.com) — bypasses eduroam isolation!",
+        help="Open a temporary Cloudflare Quick Tunnel (trycloudflare.com)",
     )
     parser.add_argument(
         "--public-url",
         default=None,
-        help="Manually set a public tunnel URL (e.g. https://example.trycloudflare.com) for the QR code",
+        help=f"Override public join URL (default: {DEFAULT_PUBLIC_URL})",
     )
     parser.add_argument(
         "--demo",
@@ -140,10 +155,10 @@ def main() -> None:
         const=6,
         type=int,
         default=None,
-        help="Start in solo testing mode with N pre-populated bot players (default: 6 bots -> 7p table with you)",
+        help="Start in solo testing mode with N pre-populated bots (default: 6)",
     )
     parser.add_argument("--fresh", action="store_true", help="Start a fresh lobby (clears saved web_state.json)")
-    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the TV Town Square page")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     args = parser.parse_args()
 
     try:

@@ -1337,6 +1337,119 @@ class JavisEngine:
         }
 
     # ------------------------------------------------------------------
+    # Host / Gamemaster Total Control Overrides
+    # ------------------------------------------------------------------
+
+    def gm_state(self) -> dict[str, Any]:
+        """Full secret Gamemaster view for the local Host Console only."""
+        rows = []
+        for pid in self.players:
+            role = self.roles[pid]
+            flags = []
+            if pid in self.targets:
+                flags.append(f"Target: {self.label(self.targets[pid])}")
+            if pid in self.lovebirds:
+                partner = next((p for p in self.lovebirds if p != pid), None)
+                if partner:
+                    flags.append(f"Lovebird ♥ {self.names[partner]}")
+            if pid in self.poisoned:
+                flags.append("Poisoned")
+            if pid in self.doused:
+                flags.append("Doused")
+            if pid == self.blackmailed_id:
+                flags.append("Blackmailed")
+            if pid in self.mayor_revealed:
+                flags.append(f"Mayor ({self.vote_weight(pid)}x)")
+            if pid in self.uses_left:
+                flags.append(f"{self.uses_left[pid]} uses left")
+
+            pending = False
+            if self.phase == "night_actions" and pid in self.alive and pid not in self.night_submissions:
+                pending = True
+            elif self.phase == "night_results" and pid in self.alive and pid not in self.night_ready:
+                pending = True
+            elif self.phase == "day_trial" and pid in self.alive and pid != self.on_trial and pid not in self.trial_votes:
+                pending = True
+
+            rows.append({
+                "id": pid,
+                "seat": self.seat(pid),
+                "name": self.names[pid],
+                "alive": pid in self.alive,
+                "role": role,
+                "shown_role": role,
+                "team": team_of(role),
+                "category": role_category_label(role),
+                "flags": flags,
+                "pending": pending,
+            })
+
+        return {
+            "players": rows,
+            "lovebirds": [self.label(p) for p in self.lovebirds] if self.lovebirds else [],
+            "mafia_chat": list(self.mafia_chat[-20:]),
+            "secondary_winners": list(self.secondary_winners),
+        }
+
+    def gm_force_resolve_night(self) -> None:
+        if self.phase != "night_actions":
+            raise ValueError("Not currently in night actions phase.")
+        for pid in list(self.alive):
+            if pid not in self.night_submissions:
+                self.night_submissions[pid] = {"skip": True, "targets": [], "mode": "skip"}
+        self._resolve_night()
+
+    def gm_skip_day(self) -> None:
+        if self.phase not in ("day_nominations", "day_trial"):
+            raise ValueError("Not currently in a day phase.")
+        self.on_trial = None
+        self.trial_votes = {}
+        self.nominations = {}
+        self._add_public(f"Game Master ended Day {self.day}. Night falls.", kind="phase")
+        self._start_night()
+
+    def gm_kill(self, pid: str) -> None:
+        if pid not in self.alive:
+            raise ValueError("Player is not alive.")
+        msgs = self._apply_death(pid, reason="eliminated by the Game Master", by_vote=False)
+        for m in msgs:
+            self._add_public(m, kind="death")
+        self._check_and_finish()
+
+    def gm_revive(self, pid: str) -> None:
+        if pid not in self.players:
+            raise ValueError("Unknown player.")
+        if pid in self.alive:
+            raise ValueError("Player is already alive.")
+        self.alive.append(pid)
+        self.alive.sort(key=lambda p: self.players.index(p))
+        self._add_public(f"**{self.label(pid)}** has been revived by the Game Master!", kind="ability")
+
+    def gm_announce(self, text: str) -> None:
+        clean = text.strip()[:400]
+        if not clean:
+            raise ValueError("Announcement cannot be empty.")
+        self._add_public(f"**[Game Master]** {clean}", kind="phase")
+
+    def gm_whisper(self, pid: str, text: str) -> None:
+        if pid not in self.players:
+            raise ValueError("Unknown player.")
+        clean = text.strip()[:400]
+        if not clean:
+            raise ValueError("Message cannot be empty.")
+        msg = f"**[Game Master tells you]** {clean}"
+        if self.phase == "night_results":
+            self._add_briefing(pid, msg)
+        else:
+            self._add_private(pid, msg, kind="night")
+
+    def gm_end_game(self, winner: str, reason: str | None = None) -> None:
+        self.winner = winner
+        self.win_reason = reason or f"{winner} declared winner by the Game Master."
+        self.phase = "game_over"
+        self._add_public(f"**{winner} wins!** {self.win_reason}", kind="gameover")
+
+    # ------------------------------------------------------------------
     # Serialization (JSON crash-recovery)
     # ------------------------------------------------------------------
 

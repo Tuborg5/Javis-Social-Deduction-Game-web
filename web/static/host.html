@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Host Gamemaster Console — Jarvis Game Suite</title>
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <style>
+    .host-shell { max-width: 1320px; margin: 0 auto; padding: 18px 22px 40px; }
+    .host-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 960px) { .host-grid { grid-template-columns: 1fr; } }
+    .code-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg);
+      border: 2px solid var(--gold);
+      border-radius: var(--radius-sm);
+      padding: 8px 16px;
+    }
+    .code-letters {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 2rem;
+      font-weight: 900;
+      letter-spacing: 0.25em;
+      color: var(--gold);
+      padding-left: 0.2em;
+    }
+    .gm-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .gm-row.dead { opacity: 0.6; }
+    .gm-row.pending { border-left: 4px solid var(--gold); }
+  </style>
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <div class="host-shell">
+    <!-- Top Header -->
+    <div class="tv-header" style="margin-bottom:18px; flex-wrap:wrap;">
+      <div>
+        <div class="small muted" style="text-transform:uppercase; letter-spacing:0.08em; font-weight:700;">
+          Host Gamemaster Console (Localhost Only)
+        </div>
+        <h1 class="tv-phase-title" id="hostHeadline">Lobby — Waiting for Players</h1>
+        <div class="muted small" id="hostSubline">Players join at <strong id="hostJoinUrl" style="color:var(--gold);"></strong></div>
+      </div>
+
+      <div class="row-wrap" style="align-items:center; gap:14px;">
+        <div class="code-box">
+          <div>
+            <div class="small muted" style="font-size:0.7rem; letter-spacing:0.08em;">4-LETTER ROOM CODE</div>
+            <div class="code-letters" id="hostRoomCode">----</div>
+          </div>
+          <button id="regenCodeBtn" class="btn-sm" title="Generate a new 4-letter code">↻ New</button>
+        </div>
+
+        <img id="hostQr" class="tv-qr-mini" src="/qr.png" alt="Join QR" />
+
+        <div class="stack" style="gap:6px;">
+          <span class="conn-pill">
+            <span class="dot" id="hostConnDot"></span>
+            <span id="hostConnText">Connecting...</span>
+          </span>
+          <a href="/tv" target="_blank" class="btn btn-sm">Open Public TV (/tv)</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- LOBBY MODE -->
+    <div id="hostLobbyView" class="host-grid hidden">
+      <div class="card stack">
+        <div class="card-title">
+          <span>Seated Players (Clockwise)</span>
+          <span class="badge badge-gold" id="hostLobbyCount">0 players</span>
+        </div>
+        <div class="row-wrap" style="justify-content:space-between;">
+          <div class="row" style="gap:6px;">
+            <button id="hostAddBotBtn" class="btn-sm btn-blue">+ Add Bot</button>
+            <button id="hostRemBotBtn" class="btn-sm">- Remove Bot</button>
+            <button id="hostShuffleBtn" class="btn-sm">Shuffle Seats</button>
+          </div>
+          <button id="hostResetRoomBtn" class="btn-sm btn-evil">Kick All &amp; New Code</button>
+        </div>
+        <div id="hostLobbyList"></div>
+        <button id="hostStartBtn" class="btn-primary btn-full">Start Game</button>
+      </div>
+
+      <div class="card stack">
+        <div class="card-title">Game Setup &amp; Rules</div>
+        <div class="seg-control">
+          <button id="hostPickBotc" class="seg-btn">
+            <span>Blood on the Clocktower</span>
+            <span class="small muted">Trouble Brewing (5–15p)</span>
+          </button>
+          <button id="hostPickJavis" class="seg-btn">
+            <span>Town of Javis</span>
+            <span class="small muted">25 Roles Mafia (6–15p)</span>
+          </button>
+        </div>
+
+        <div id="hostBotcOpts" class="card" style="background:var(--bg-elev); margin:0;">
+          <div class="small" style="font-weight:700; color:var(--gold); margin-bottom:8px;">
+            Autonomous Storyteller Options (BotC)
+          </div>
+          <label class="row small" style="margin-bottom:8px; cursor:pointer;">
+            <input type="checkbox" id="hostOptSmallEvil" style="width:auto;" />
+            <span>Give Evil team info &amp; bluffs in 5–6 player games</span>
+          </label>
+          <div class="row small" style="justify-content:space-between;">
+            <span>Recluse / Spy misregistration:</span>
+            <select id="hostOptMisreg" style="width:auto; padding:6px 10px; font-size:0.85rem;">
+              <option value="0.0">Never (0%)</option>
+              <option value="0.5" selected>Balanced (50%)</option>
+              <option value="1.0">Always (100%)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card tv-qr-card" style="background:var(--bg-elev); margin:0;">
+          <img id="hostLobbyQr" class="tv-qr-img" style="width:190px; height:190px;" src="/qr.png" alt="Join QR" />
+          <div class="small muted">
+            Tell players to go to <strong id="hostJoinUrl2" style="color:var(--gold);"></strong> and enter code
+            <strong id="hostRoomCode2" style="color:var(--gold); font-size:1.1rem;">----</strong>.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- IN-GAME / GAME OVER MODE -->
+    <div id="hostGameView" class="host-grid hidden">
+      <!-- Left: Phase Controls + Grimoire -->
+      <div class="stack">
+        <div class="card stack">
+          <div class="card-title">
+            <span>Gamemaster Phase Controls</span>
+            <span class="badge badge-gold" id="hostPhaseBadge">---</span>
+          </div>
+          <div id="hostPhaseStatus" class="alert-banner alert-gold" style="margin:0;"></div>
+          <div id="hostPhaseButtons" class="row-wrap"></div>
+        </div>
+
+        <div class="card stack">
+          <div class="card-title">
+            <span>Players &amp; Secret Grimoire</span>
+            <button id="toggleGrimoireBtn" class="btn-sm">👁 Show Secret Roles</button>
+          </div>
+          <div id="grimoireHiddenNote" class="muted small">
+            Secret roles are hidden by default (safe if sharing screen or playing along). Click <strong>Show Secret Roles</strong> for full Gamemaster vision.
+          </div>
+          <div id="hostGrimoireMeta" class="stack hidden" style="gap:6px;"></div>
+          <div id="hostPlayerList"></div>
+        </div>
+      </div>
+
+      <!-- Right: Broadcast, Whisper, Feed, Override -->
+      <div class="stack">
+        <div class="card stack">
+          <div class="card-title">Broadcast Announcement to All Players</div>
+          <div class="row">
+            <input id="announceInput" type="text" maxlength="400" placeholder="Announcement shown on everyone's phone & TV..." />
+            <button id="announceBtn" class="btn-primary">Send</button>
+          </div>
+        </div>
+
+        <div class="card stack">
+          <div class="card-title">Private Whisper to One Player</div>
+          <select id="whisperSelect"></select>
+          <div class="row">
+            <input id="whisperInput" type="text" maxlength="400" placeholder="Secret message sent only to this player's Journal..." />
+            <button id="whisperBtn" class="btn-blue">Whisper</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Public Announcements Feed</div>
+          <div id="hostPublicLog" class="log-list" style="max-height:240px;"></div>
+        </div>
+
+        <div id="hostNotesCard" class="card hidden">
+          <div class="card-title">Autonomous GM Decision Log (Secret)</div>
+          <div id="hostNotesList" class="log-list" style="max-height:180px;"></div>
+        </div>
+
+        <div class="card stack" style="border-color:rgba(224,82,82,0.45);">
+          <div class="card-title">End / Reset Game</div>
+          <div id="hostEndButtons" class="row-wrap"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/host.js?v=2"></script>
+</body>
+</html>

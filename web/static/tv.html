@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous Game Master — Town Square</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body>
   <div class="tv-shell">
@@ -47,8 +47,12 @@
         <div id="tvLobbyCard" class="card tv-qr-card">
           <img id="tvMainQr" class="tv-qr-img" src="/qr.png" alt="Scan to Join" />
           <div class="tv-url" id="tvJoinUrl">Loading...</div>
+          <div style="background:var(--bg); border:2px solid var(--gold); border-radius:12px; padding:10px 22px;">
+            <div class="small muted" style="letter-spacing:0.12em;">ROOM CODE</div>
+            <div id="tvLobbyCode" style="font-size:2.4rem; font-weight:900; letter-spacing:0.28em; color:var(--gold); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; padding-left:0.25em;">----</div>
+          </div>
           <div id="tvJoinHint" class="muted small">
-            Connect to the same Wi-Fi, scan the QR code (or type the address above), and enter your name.
+            Scan the QR code (or open the link above) and enter the 4-letter Room Code.
             <br />
             <strong>Zero-Spoiler Screen:</strong> Secret roles are never shown here until Game Over.
           </div>
@@ -72,6 +76,6 @@
     </div>
   </div>
 
-  <script src="/static/tv.js"></script>
+  <script src="/static/tv.js?v=2"></script>
 </body>
 </html>

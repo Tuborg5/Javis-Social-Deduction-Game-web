@@ -1278,6 +1278,122 @@ class BotcEngine:
         }
 
     # ------------------------------------------------------------------
+    # Host / Gamemaster Total Control Overrides
+    # ------------------------------------------------------------------
+
+    def gm_state(self) -> dict[str, Any]:
+        """Full secret Grimoire + live submission status for the local Host Console only."""
+        rows = []
+        for pid in self.players:
+            role = self.roles[pid]
+            flags = []
+            if role == "Drunk" and self.drunk_shown_as:
+                flags.append(f"thinks {self.drunk_shown_as}")
+            if pid == self.poisoned_id:
+                flags.append("Poisoned")
+            if pid == self.monk_protected_id:
+                flags.append("Monk Protected")
+            if pid == self.red_herring_id:
+                flags.append("Red Herring")
+            if pid == self.butler_master_id:
+                flags.append("Butler's Master")
+            if self.initial_roles.get(pid) != role:
+                flags.append(f"was {self.initial_roles[pid]}")
+
+            pending = False
+            if self.phase == "night_actions" and pid in self.alive and pid not in self.night_submissions:
+                pending = True
+            elif self.phase == "night_ravenkeeper" and pid == self.ravenkeeper_id:
+                pending = True
+            elif self.phase == "night_results" and pid in (set(self.alive) | set(self.pending_night_deaths)) and pid not in self.night_ready:
+                pending = True
+            elif self.phase == "day_vote" and self.can_vote(pid) and pid not in self.vote_choices:
+                pending = True
+
+            rows.append({
+                "id": pid,
+                "seat": self.seat(pid),
+                "name": self.names[pid],
+                "alive": pid in self.alive,
+                "role": role,
+                "shown_role": self.shown_role(pid),
+                "team": team_of_role(role),
+                "category": role_category(role),
+                "flags": flags,
+                "pending": pending,
+            })
+
+        return {
+            "players": rows,
+            "drunk_shown_as": self.drunk_shown_as,
+            "bluffs": list(self.bluffs),
+            "red_herring_label": self.label(self.red_herring_id) if self.red_herring_id else None,
+            "poisoned_label": self.label(self.poisoned_id) if self.poisoned_id else None,
+            "storyteller_notes": list(self.storyteller_notes[-30:]),
+        }
+
+    def gm_force_resolve_night(self) -> None:
+        if self.phase == "night_ravenkeeper":
+            self.ravenkeeper_id = None
+            self._resolve_night_stage_two()
+            return
+        if self.phase != "night_actions":
+            raise ValueError("Not currently in night actions phase.")
+        for pid in list(self.alive):
+            if pid not in self.night_submissions:
+                self.night_submissions[pid] = {"type": "skipped_by_host", "targets": []}
+        self._resolve_night_stage_one()
+
+    def gm_kill(self, pid: str) -> None:
+        if pid not in self.alive:
+            raise ValueError("Player is not alive.")
+        alive_before = len(self.alive)
+        was_demon = self.roles[pid] in DEMONS
+        was_poisoner = self.roles[pid] == "Poisoner"
+        self.alive.remove(pid)
+        if was_poisoner:
+            self.poisoned_id = None
+        self._add_public(f"**{self.label(pid)}** has died (GM). They keep 1 ghost vote.", kind="death")
+        if was_demon:
+            self._check_scarlet_woman_takeover(alive_before)
+        self._check_win_conditions()
+
+    def gm_revive(self, pid: str) -> None:
+        if pid not in self.players:
+            raise ValueError("Unknown player.")
+        if pid in self.alive:
+            raise ValueError("Player is already alive.")
+        self.alive.append(pid)
+        # Keep alive ordered by seat
+        self.alive.sort(key=lambda p: self.players.index(p))
+        if pid in self.dead_vote_used:
+            self.dead_vote_used.remove(pid)
+        self._add_public(f"**{self.label(pid)}** has been revived by the Game Master!", kind="ability")
+
+    def gm_announce(self, text: str) -> None:
+        clean = text.strip()[:400]
+        if not clean:
+            raise ValueError("Announcement cannot be empty.")
+        self._add_public(f"**[Game Master]** {clean}", kind="phase")
+
+    def gm_whisper(self, pid: str, text: str) -> None:
+        if pid not in self.players:
+            raise ValueError("Unknown player.")
+        clean = text.strip()[:400]
+        if not clean:
+            raise ValueError("Message cannot be empty.")
+        msg = f"**[Game Master tells you]** {clean}"
+        if self.phase == "night_results":
+            self._add_briefing(pid, msg)
+        else:
+            self._add_private(pid, msg, kind="night")
+
+    def gm_end_game(self, winner: str, reason: str | None = None) -> None:
+        if winner not in ("Good", "Evil"):
+            raise ValueError("Winner must be 'Good' or 'Evil'.")
+        self._finish(winner, reason or "Declared by the Game Master.")
+
+    # ------------------------------------------------------------------
     # Serialization (JSON crash-recovery)
     # ------------------------------------------------------------------
 

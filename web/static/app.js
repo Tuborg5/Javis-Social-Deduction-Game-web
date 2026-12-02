@@ -115,12 +115,24 @@
   });
 
   // ---- Static button bindings ----
-  $("joinBtn").addEventListener("click", () => {
-    const name = $("joinNameInput").value.trim();
-    if (!name) return showToast("Please enter your name.");
-    send({ type: "join", name });
+  $("joinCodeInput").addEventListener("input", (e) => {
+    e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
   });
 
+  $("joinBtn").addEventListener("click", () => {
+    const requiresCode = appState?.room?.requires_code !== false;
+    const code = $("joinCodeInput").value.trim().toUpperCase();
+    const name = $("joinNameInput").value.trim();
+    if (requiresCode && code.length !== 4) {
+      return showToast("Please enter the 4-letter room code.");
+    }
+    if (!name) return showToast("Please enter your name.");
+    send({ type: "join", code, name });
+  });
+
+  $("joinCodeInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("joinNameInput").focus();
+  });
   $("joinNameInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("joinBtn").click();
   });
@@ -200,25 +212,27 @@
 
     $("brandTitle").textContent =
       room.game_type === "botc" ? "Clocktower GM" : "Town of Javis GM";
-    $("joinRoomCode").textContent = room.room_code;
 
-    // Load saved personal notes for this room once
-    const notesKey = NOTES_KEY_PREFIX + room.room_code;
-    const notesEl = $("personalNotes");
-    if (notesEl.dataset.loadedRoom !== room.room_code) {
-      notesEl.value = localStorage.getItem(notesKey) || "";
-      notesEl.dataset.loadedRoom = room.room_code;
+    // Load saved personal notes for this room once (when room_code is known)
+    if (room.room_code) {
+      const notesKey = NOTES_KEY_PREFIX + room.room_code;
+      const notesEl = $("personalNotes");
+      if (notesEl.dataset.loadedRoom !== room.room_code) {
+        notesEl.value = localStorage.getItem(notesKey) || "";
+        notesEl.dataset.loadedRoom = room.room_code;
+      }
     }
 
     // Hide all top-level views
     ["viewJoin", "viewLobby", "viewGame", "viewGameOver"].forEach((v) => $(v).classList.add("hidden"));
     $("bottomNav").classList.add("hidden");
 
-    // 1. Not seated -> Join view
+    // 1. Not seated -> Login / Join view
     if (!my_id) {
       $("seatPill").classList.add("hidden");
       $("viewJoin").classList.remove("hidden");
-      $("joinBtn").disabled = room.in_game;
+      $("joinCodeGroup").classList.toggle("hidden", room.requires_code === false);
+      $("joinBtn").disabled = !!room.in_game;
       $("joinBlockedNote").classList.toggle("hidden", !room.in_game);
       return;
     }
@@ -694,7 +708,7 @@
       const ghostNote = action.is_ghost_vote
         ? `<div class="alert-banner alert-gold">You are dead — voting YES spends your <strong>1 remaining ghost vote</strong> permanently!</div>`
         : "";
-      const canClose = isLeader || priv.me.id === v.nominator_id;
+      const canClose = isLeader;
 
       container.innerHTML = `
         <div class="card stack">
