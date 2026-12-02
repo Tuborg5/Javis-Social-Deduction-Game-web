@@ -78,6 +78,7 @@ class BotcEngine:
         self.misregister_prob = float(misregister_prob)
 
         self.players: list[str] = [pid for pid, _ in players]
+        self._seat_map: dict[str, int] = {pid: i + 1 for i, pid in enumerate(self.players)}
         self.names: dict[str, str] = {pid: name for pid, name in players}
 
         # Setup roles
@@ -191,7 +192,7 @@ class BotcEngine:
     # ------------------------------------------------------------------
 
     def seat(self, pid: str) -> int:
-        return self.players.index(pid) + 1
+        return self._seat_map[pid]
 
     def label(self, pid: str) -> str:
         return f"#{self.seat(pid)} {self.names[pid]}"
@@ -1450,4 +1451,5 @@ class BotcEngine:
         for k, v in data.items():
             if k != "game_type":
                 setattr(eng, k, v)
+        eng._seat_map = {pid: i + 1 for i, pid in enumerate(eng.players)}
         return eng

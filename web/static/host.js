@@ -1,4 +1,4 @@
-/* Host Gamemaster Console (Localhost Only) */
+/* Host Gamemaster Console (Localhost Only) — Light/Dark Theme, Copy Invite & Memoized DOM */
 (() => {
   "use strict";
 
@@ -8,6 +8,7 @@
   let showGrimoire = false;
   let lastQrUrl = "";
   let toastTimer = null;
+  const lastKeys = Object.create(null);
 
   const $ = (id) => document.getElementById(id);
 
@@ -23,12 +24,19 @@
     return esc(str).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
   }
 
-  function showToast(msg) {
+  function memoHtml(id, key, buildFn) {
+    if (lastKeys[id] === key) return false;
+    lastKeys[id] = key;
+    $(id).innerHTML = buildFn();
+    return true;
+  }
+
+  function showToast(msg, ok = false) {
     const el = $("toast");
     el.textContent = msg;
-    el.classList.remove("hidden");
+    el.className = "toast" + (ok ? " toast-ok" : "");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 4000);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3800);
   }
 
   function send(payload) {
@@ -77,6 +85,17 @@
   }
 
   // ---- Static Controls ----
+  $("copyInviteBtn").addEventListener("click", async () => {
+    if (!state?.room) return;
+    const text = `Join my game at ${state.room.join_url} — Room Code: ${state.room.room_code}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Copied invite link & room code!", true);
+    } catch {
+      showToast(text, true);
+    }
+  });
+
   $("regenCodeBtn").addEventListener("click", () => send({ type: "regenerate_code" }));
   $("hostAddBotBtn").addEventListener("click", () => send({ type: "add_bot" }));
   $("hostRemBotBtn").addEventListener("click", () => send({ type: "remove_bot" }));
@@ -108,6 +127,7 @@
     if (!text) return;
     send({ type: "gm_announce", text });
     inp.value = "";
+    showToast("Announcement sent!", true);
   });
   $("announceInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("announceBtn").click();
@@ -120,6 +140,7 @@
     if (!pid || !text) return;
     send({ type: "gm_whisper", target_id: pid, text });
     inp.value = "";
+    showToast("Private whisper sent!", true);
   });
   $("whisperInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("whisperBtn").click();
@@ -164,43 +185,44 @@
     $("hostOptMisreg").value = String(room.config.misregister_prob ?? 0.5);
 
     const canStart = count >= room.min_players && count <= room.max_players;
+    $("hostStepReady").classList.toggle("active", canStart);
     $("hostStartBtn").disabled = !canStart;
     $("hostStartBtn").textContent = canStart
-      ? `Start ${room.game_type === "botc" ? "Blood on the Clocktower" : "Town of Javis"} (${count} Players)`
+      ? `▶ Start ${room.game_type === "botc" ? "Blood on the Clocktower" : "Town of Javis"} (${count} Players)`
       : `Need at least ${room.min_players} players (${count}/${room.min_players})`;
 
-    const list = $("hostLobbyList");
-    if (!count) {
-      list.innerHTML = `<div class="muted small" style="padding:12px 0;">No players yet. Share the URL and 4-letter code above!</div>`;
-      return;
+    if (memoHtml("hostLobbyList", JSON.stringify(room.lobby_players), () => {
+      if (!count) {
+        return `<div class="muted small" style="padding:12px 0;">No players yet. Share the URL and 4-letter code above!</div>`;
+      }
+      return room.lobby_players
+        .map((p, idx) => {
+          const dot = `<span class="dot ${p.connected ? "online" : "offline"}"></span>`;
+          const botTag = p.is_bot ? `<span class="badge badge-purple">Bot</span>` : "";
+          return `
+            <div class="seat-row">
+              <div class="row">
+                ${dot}
+                <strong>#${p.seat} ${esc(p.name)}</strong>
+                ${botTag}
+              </div>
+              <div class="row" style="gap:4px;">
+                <button class="btn-xs" data-move="${esc(p.id)}" data-dir="up" ${idx === 0 ? "disabled" : ""}>▲</button>
+                <button class="btn-xs" data-move="${esc(p.id)}" data-dir="down" ${idx === count - 1 ? "disabled" : ""}>▼</button>
+                <button class="btn-xs btn-evil" data-kick="${esc(p.id)}">Kick</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+    })) {
+      const list = $("hostLobbyList");
+      list.querySelectorAll("[data-move]").forEach((b) => {
+        b.addEventListener("click", () => send({ type: "move_seat", player_id: b.dataset.move, direction: b.dataset.dir }));
+      });
+      list.querySelectorAll("[data-kick]").forEach((b) => {
+        b.addEventListener("click", () => send({ type: "kick_player", player_id: b.dataset.kick }));
+      });
     }
-
-    list.innerHTML = room.lobby_players
-      .map((p, idx) => {
-        const dot = `<span class="dot ${p.connected ? "online" : "offline"}"></span>`;
-        const botTag = p.is_bot ? `<span class="badge badge-purple">Bot</span>` : "";
-        return `
-          <div class="seat-row">
-            <div class="row">
-              ${dot}
-              <strong>#${p.seat} ${esc(p.name)}</strong>
-              ${botTag}
-            </div>
-            <div class="row" style="gap:4px;">
-              <button class="btn-sm" data-move="${esc(p.id)}" data-dir="up" ${idx === 0 ? "disabled" : ""}>▲</button>
-              <button class="btn-sm" data-move="${esc(p.id)}" data-dir="down" ${idx === count - 1 ? "disabled" : ""}>▼</button>
-              <button class="btn-sm btn-evil" data-kick="${esc(p.id)}">Kick</button>
-            </div>
-          </div>`;
-      })
-      .join("");
-
-    list.querySelectorAll("[data-move]").forEach((b) => {
-      b.addEventListener("click", () => send({ type: "move_seat", player_id: b.dataset.move, direction: b.dataset.dir }));
-    });
-    list.querySelectorAll("[data-kick]").forEach((b) => {
-      b.addEventListener("click", () => send({ type: "kick_player", player_id: b.dataset.kick }));
-    });
   }
 
   function renderGame(room, game, gm) {
@@ -218,7 +240,6 @@
     $("hostHeadline").textContent = headlineMap[game.phase] || game.phase;
     $("hostPhaseBadge").textContent = game.phase.replace(/_/g, " ");
 
-    // Phase Status Banner
     let statusText = `${game.alive_count} / ${game.players.length} players alive.`;
     if (game.progress) {
       statusText += ` Progress: <strong>${game.progress.done} / ${game.progress.total}</strong> (${esc(game.progress.label)}).`;
@@ -237,34 +258,34 @@
     }
     $("hostPhaseStatus").innerHTML = statusText;
 
-    // Context-sensitive Host Phase Buttons
-    const btns = [];
-    if (game.phase === "night_actions" || game.phase === "night_ravenkeeper") {
-      btns.push(`<button class="btn-primary" data-host-act="gm_force_resolve_night">⚡ Force Resolve Night Now</button>`);
-    } else if (game.phase === "night_results") {
-      btns.push(`<button class="btn-primary" data-host-act="gm_force_dawn">☀ Advance to Day Now</button>`);
-    } else if (game.phase === "day_vote") {
-      btns.push(`<button class="btn-primary" data-host-act="gm_close_vote">🔨 Close &amp; Tally Vote</button>`);
-    } else if (game.phase === "day_discussion") {
-      btns.push(`<button class="btn-primary" data-host-act="gm_end_day">🌙 End Day &amp; Execute Block</button>`);
-      if (room.lobby_players.some((p) => p.is_bot)) {
-        btns.push(`<button class="btn-blue" data-host-act="demo_bot_nominate">🤖 Let a Bot Nominate</button>`);
+    const hasBots = room.lobby_players.some((p) => p.is_bot);
+    const phaseBtnKey = `${game.phase}:${hasBots}`;
+    if (memoHtml("hostPhaseButtons", phaseBtnKey, () => {
+      const btns = [];
+      if (game.phase === "night_actions" || game.phase === "night_ravenkeeper") {
+        btns.push(`<button class="btn-primary" data-host-act="gm_force_resolve_night">⚡ Force Resolve Night Now</button>`);
+      } else if (game.phase === "night_results") {
+        btns.push(`<button class="btn-primary" data-host-act="gm_force_dawn">☀ Advance to Day Now</button>`);
+      } else if (game.phase === "day_vote") {
+        btns.push(`<button class="btn-primary" data-host-act="gm_close_vote">🔨 Close &amp; Tally Vote</button>`);
+      } else if (game.phase === "day_discussion") {
+        btns.push(`<button class="btn-primary" data-host-act="gm_end_day">🌙 End Day &amp; Execute Block</button>`);
+        if (hasBots) btns.push(`<button class="btn-blue" data-host-act="demo_bot_nominate">🤖 Let a Bot Nominate</button>`);
+      } else if (game.phase === "day_nominations") {
+        btns.push(`<button class="btn-primary" data-host-act="gm_skip_day">🌙 Skip Day → Start Night</button>`);
+        if (hasBots) btns.push(`<button class="btn-blue" data-host-act="demo_bot_nominate">🤖 Let Bots Nominate</button>`);
+      } else if (game.phase === "day_trial") {
+        btns.push(`<button class="btn-primary" data-host-act="gm_close_trial">🔨 Close Trial &amp; Tally</button>`);
+        btns.push(`<button class="btn-ghost" data-host-act="gm_skip_day">Cancel Trial → Start Night</button>`);
+      } else if (game.phase === "game_over") {
+        btns.push(`<button class="btn-primary" data-host-act="play_again">▶ Play Again (Same Players)</button>`);
       }
-    } else if (game.phase === "day_nominations") {
-      btns.push(`<button class="btn-primary" data-host-act="gm_skip_day">🌙 Skip Day → Start Night</button>`);
-      if (room.lobby_players.some((p) => p.is_bot)) {
-        btns.push(`<button class="btn-blue" data-host-act="demo_bot_nominate">🤖 Let Bots Nominate</button>`);
-      }
-    } else if (game.phase === "day_trial") {
-      btns.push(`<button class="btn-primary" data-host-act="gm_close_trial">🔨 Close Trial &amp; Tally</button>`);
-      btns.push(`<button class="btn-ghost" data-host-act="gm_skip_day">Cancel Trial → Start Night</button>`);
-    } else if (game.phase === "game_over") {
-      btns.push(`<button class="btn-primary" data-host-act="play_again">▶ Play Again (Same Players)</button>`);
+      return btns.join("");
+    })) {
+      $("hostPhaseButtons").querySelectorAll("[data-host-act]").forEach((b) => {
+        b.addEventListener("click", () => send({ type: b.dataset.hostAct }));
+      });
     }
-    $("hostPhaseButtons").innerHTML = btns.join("");
-    $("hostPhaseButtons").querySelectorAll("[data-host-act]").forEach((b) => {
-      b.addEventListener("click", () => send({ type: b.dataset.hostAct }));
-    });
 
     // Grimoire & Players Table
     const revealSecrets = showGrimoire || game.phase === "game_over";
@@ -274,121 +295,144 @@
     const metaBox = $("hostGrimoireMeta");
     if (revealSecrets && gm) {
       metaBox.classList.remove("hidden");
-      const metaParts = [];
-      if (gm.bluffs?.length) {
-        metaParts.push(`<div class="alert-banner alert-gold" style="margin:0;"><strong>Demon Bluffs:</strong> ${esc(gm.bluffs.join(", "))}</div>`);
-      }
-      if (gm.red_herring_label) {
-        metaParts.push(`<div class="alert-banner alert-blue" style="margin:0;"><strong>Red Herring:</strong> ${esc(gm.red_herring_label)}</div>`);
-      }
-      if (gm.poisoned_label) {
-        metaParts.push(`<div class="alert-banner alert-crimson" style="margin:0;"><strong>Currently Poisoned:</strong> ${esc(gm.poisoned_label)}</div>`);
-      }
-      if (gm.lovebirds?.length) {
-        metaParts.push(`<div class="alert-banner alert-crimson" style="margin:0;"><strong>Lovebirds:</strong> ${esc(gm.lovebirds.join(" ♥ "))}</div>`);
-      }
-      metaBox.innerHTML = metaParts.join("");
+      const metaKey = JSON.stringify([gm.bluffs, gm.red_herring_label, gm.poisoned_label, gm.lovebirds]);
+      memoHtml("hostGrimoireMeta", metaKey, () => {
+        const metaParts = [];
+        if (gm.bluffs?.length) {
+          metaParts.push(`<div class="alert-banner alert-gold" style="margin:0;"><strong>Demon Bluffs:</strong> ${esc(gm.bluffs.join(", "))}</div>`);
+        }
+        if (gm.red_herring_label) {
+          metaParts.push(`<div class="alert-banner alert-blue" style="margin:0;"><strong>Red Herring:</strong> ${esc(gm.red_herring_label)}</div>`);
+        }
+        if (gm.poisoned_label) {
+          metaParts.push(`<div class="alert-banner alert-crimson" style="margin:0;"><strong>Currently Poisoned:</strong> ${esc(gm.poisoned_label)}</div>`);
+        }
+        if (gm.lovebirds?.length) {
+          metaParts.push(`<div class="alert-banner alert-crimson" style="margin:0;"><strong>Lovebirds:</strong> ${esc(gm.lovebirds.join(" ♥ "))}</div>`);
+        }
+        return metaParts.join("");
+      });
     } else {
       metaBox.classList.add("hidden");
     }
 
     const gmPlayers = gm?.players || game.players;
-    $("hostPlayerList").innerHTML = gmPlayers
-      .map((p) => {
-        const pendingBadge = p.pending ? `<span class="badge badge-gold">Waiting...</span>` : "";
-        const deadBadge = !p.alive ? `<span class="badge badge-dead">Dead</span>` : `<span class="badge badge-good">Alive</span>`;
-        let roleHtml = "";
-        if (revealSecrets && p.role) {
-          const teamCls = p.team === "Evil" || p.team === "Mafia" ? "badge-evil" : p.team === "Neutral" ? "badge-purple" : "badge-blue";
-          const flags = p.flags?.length ? `<span class="small muted">(${esc(p.flags.join(" • "))})</span>` : "";
-          roleHtml = `<span class="badge ${teamCls}">${esc(p.role)}</span> ${flags}`;
-        }
-        const actionBtn = game.phase !== "game_over"
-          ? p.alive
-            ? `<button class="btn-sm btn-evil" data-kill="${esc(p.id)}">Kill</button>`
-            : `<button class="btn-sm btn-good" data-revive="${esc(p.id)}">Revive</button>`
-          : "";
-        return `
-          <div class="gm-row ${!p.alive ? "dead" : ""} ${p.pending ? "pending" : ""}">
-            <div class="row-wrap" style="align-items:center;">
-              <strong>#${p.seat} ${esc(p.name)}</strong>
-              ${deadBadge}
-              ${pendingBadge}
-              ${roleHtml}
-            </div>
-            <div class="row" style="gap:6px;">
-              ${actionBtn}
-            </div>
-          </div>`;
-      })
-      .join("");
+    const pListKey = `${revealSecrets}:${game.phase}:${JSON.stringify(gmPlayers)}`;
+    if (memoHtml("hostPlayerList", pListKey, () =>
+      gmPlayers
+        .map((p) => {
+          const pendingBadge = p.pending ? `<span class="badge badge-gold">⏳ Waiting</span>` : "";
+          const deadBadge = !p.alive ? `<span class="badge badge-dead">Dead</span>` : `<span class="badge badge-good">Alive</span>`;
+          let roleHtml = "";
+          if (revealSecrets && p.role) {
+            const teamCls = p.team === "Evil" || p.team === "Mafia" ? "badge-evil" : p.team === "Neutral" ? "badge-purple" : "badge-blue";
+            const flags = p.flags?.length ? `<span class="small muted">(${esc(p.flags.join(" • "))})</span>` : "";
+            roleHtml = `<span class="badge ${teamCls}">${esc(p.role)}</span> ${flags}`;
+          }
+          const lifeBtn = game.phase !== "game_over"
+            ? p.alive
+              ? `<button class="btn-xs btn-evil" data-kill="${esc(p.id)}">Kill</button>`
+              : `<button class="btn-xs btn-good" data-revive="${esc(p.id)}">Revive</button>`
+            : "";
+          return `
+            <div class="gm-row ${!p.alive ? "dead" : ""} ${p.pending ? "pending" : ""}">
+              <div class="row-wrap">
+                <strong>#${p.seat} ${esc(p.name)}</strong>
+                ${deadBadge}
+                ${pendingBadge}
+                ${roleHtml}
+              </div>
+              <div class="row" style="gap:6px;">
+                <button class="btn-xs" data-quick-whisper="${esc(p.id)}" title="Whisper this player">💬</button>
+                ${lifeBtn}
+              </div>
+            </div>`;
+        })
+        .join("")
+    )) {
+      const container = $("hostPlayerList");
+      container.querySelectorAll("[data-kill]").forEach((b) => {
+        b.addEventListener("click", () => send({ type: "gm_kill", target_id: b.dataset.kill }));
+      });
+      container.querySelectorAll("[data-revive]").forEach((b) => {
+        b.addEventListener("click", () => send({ type: "gm_revive", target_id: b.dataset.revive }));
+      });
+      container.querySelectorAll("[data-quick-whisper]").forEach((b) => {
+        b.addEventListener("click", () => {
+          $("whisperSelect").value = b.dataset.quickWhisper;
+          $("whisperInput").focus();
+        });
+      });
+    }
 
-    $("hostPlayerList").querySelectorAll("[data-kill]").forEach((b) => {
-      b.addEventListener("click", () => send({ type: "gm_kill", target_id: b.dataset.kill }));
-    });
-    $("hostPlayerList").querySelectorAll("[data-revive]").forEach((b) => {
-      b.addEventListener("click", () => send({ type: "gm_revive", target_id: b.dataset.revive }));
-    });
-
-    // Whisper dropdown (preserve current selection)
+    // Whisper dropdown (preserve selection)
     const sel = $("whisperSelect");
     const prevVal = sel.value;
-    sel.innerHTML = game.players
-      .map((p) => `<option value="${esc(p.id)}">#${p.seat} ${esc(p.name)}${!p.alive ? " (Dead)" : ""}</option>`)
-      .join("");
-    if (prevVal && game.players.some((p) => p.id === prevVal)) {
-      sel.value = prevVal;
+    const selKey = JSON.stringify(game.players.map((p) => [p.id, p.seat, p.name, p.alive]));
+    if (memoHtml("whisperSelect", selKey, () =>
+      game.players
+        .map((p) => `<option value="${esc(p.id)}">#${p.seat} ${esc(p.name)}${!p.alive ? " (Dead)" : ""}</option>`)
+        .join("")
+    )) {
+      if (prevVal && game.players.some((p) => p.id === prevVal)) sel.value = prevVal;
     }
 
     // Public Log
     const logs = (game.public_log || []).slice().reverse();
-    $("hostPublicLog").innerHTML = logs.length
-      ? logs.map((l) => `<div class="log-item kind-${esc(l.kind)}">${mdBold(l.text)}</div>`).join("")
-      : `<div class="muted small">No public events yet.</div>`;
+    memoHtml("hostPublicLog", JSON.stringify(logs), () =>
+      logs.length
+        ? logs.map((l) => `<div class="log-item kind-${esc(l.kind)}">${mdBold(l.text)}</div>`).join("")
+        : `<div class="muted small">No public events yet.</div>`
+    );
 
     // Secret GM Decision Notes
     const notes = gm?.storyteller_notes || [];
     $("hostNotesCard").classList.toggle("hidden", !(revealSecrets && notes.length));
-    $("hostNotesList").innerHTML = notes.slice().reverse().map((n) => `<div class="log-item">${esc(n)}</div>`).join("");
+    memoHtml("hostNotesList", JSON.stringify(notes), () =>
+      notes.slice().reverse().map((n) => `<div class="log-item">${esc(n)}</div>`).join("")
+    );
 
     // End / Override Buttons
-    const endBtns = [];
-    if (game.phase !== "game_over") {
-      if (game.game_type === "botc") {
-        endBtns.push(`<button class="btn-sm btn-good" data-win="Good">Declare Good Win</button>`);
-        endBtns.push(`<button class="btn-sm btn-evil" data-win="Evil">Declare Evil Win</button>`);
+    const endKey = `${game.game_type}:${game.phase === "game_over"}`;
+    if (memoHtml("hostEndButtons", endKey, () => {
+      const endBtns = [];
+      if (game.phase !== "game_over") {
+        if (game.game_type === "botc") {
+          endBtns.push(`<button class="btn-sm btn-good" data-win="Good">Declare Good Win</button>`);
+          endBtns.push(`<button class="btn-sm btn-evil" data-win="Evil">Declare Evil Win</button>`);
+        } else {
+          endBtns.push(`<button class="btn-sm btn-good" data-win="Town">Declare Town Win</button>`);
+          endBtns.push(`<button class="btn-sm btn-evil" data-win="Mafia">Declare Mafia Win</button>`);
+        }
+        endBtns.push(`<button class="btn-sm btn-ghost" id="hostAbortBtn">Abort to Lobby</button>`);
       } else {
-        endBtns.push(`<button class="btn-sm btn-good" data-win="Town">Declare Town Win</button>`);
-        endBtns.push(`<button class="btn-sm btn-evil" data-win="Mafia">Declare Mafia Win</button>`);
+        endBtns.push(`<button class="btn-sm btn-primary" id="hostPlayAgainBtn">Return to Lobby (Keep Players)</button>`);
       }
-      endBtns.push(`<button class="btn-sm btn-ghost" id="hostAbortBtn">Abort to Lobby</button>`);
-    } else {
-      endBtns.push(`<button class="btn-sm btn-primary" id="hostPlayAgainBtn">Return to Lobby (Keep Players)</button>`);
-    }
-    endBtns.push(`<button class="btn-sm btn-evil" id="hostResetBtn">Reset Room &amp; New Code</button>`);
-
-    $("hostEndButtons").innerHTML = endBtns.join("");
-    $("hostEndButtons").querySelectorAll("[data-win]").forEach((b) => {
-      b.addEventListener("click", () => {
-        if (confirm(`Declare ${b.dataset.win} as the winner and end the game?`)) {
-          send({ type: "gm_end_game", winner: b.dataset.win });
-        }
+      endBtns.push(`<button class="btn-sm btn-evil" id="hostResetBtn">Reset Room &amp; New Code</button>`);
+      return endBtns.join("");
+    })) {
+      $("hostEndButtons").querySelectorAll("[data-win]").forEach((b) => {
+        b.addEventListener("click", () => {
+          if (confirm(`Declare ${b.dataset.win} as the winner and end the game?`)) {
+            send({ type: "gm_end_game", winner: b.dataset.win });
+          }
+        });
       });
-    });
-    if ($("hostAbortBtn")) {
-      $("hostAbortBtn").addEventListener("click", () => {
-        if (confirm("Abort current game and return everyone to the lobby?")) send({ type: "abort_game" });
-      });
-    }
-    if ($("hostPlayAgainBtn")) {
-      $("hostPlayAgainBtn").addEventListener("click", () => send({ type: "play_again" }));
-    }
-    if ($("hostResetBtn")) {
-      $("hostResetBtn").addEventListener("click", () => {
-        if (confirm("End everything, kick all players, and generate a brand-new 4-letter code?")) {
-          send({ type: "reset_room" });
-        }
-      });
+      if ($("hostAbortBtn")) {
+        $("hostAbortBtn").addEventListener("click", () => {
+          if (confirm("Abort current game and return everyone to the lobby?")) send({ type: "abort_game" });
+        });
+      }
+      if ($("hostPlayAgainBtn")) {
+        $("hostPlayAgainBtn").addEventListener("click", () => send({ type: "play_again" }));
+      }
+      if ($("hostResetBtn")) {
+        $("hostResetBtn").addEventListener("click", () => {
+          if (confirm("End everything, kick all players, and generate a brand-new 4-letter code?")) {
+            send({ type: "reset_room" });
+          }
+        });
+      }
     }
   }
 

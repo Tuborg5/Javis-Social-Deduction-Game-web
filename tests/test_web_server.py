@@ -96,6 +96,20 @@ def test_http_routes_qr_host_security_and_cloudflare_isolation(tmp_path):
             # Path traversal blocked
             status, _, _ = await _http_get(f"{base}/static/../server.py")
             assert status in (403, 404)
+
+            # Gzip compression & Light Mode theme assets verified
+            import gzip as _gzip
+            status, hdrs, raw_app = await _http_get(f"{base}/static/app.js")
+            assert status == 200 and hdrs.get("Content-Encoding") is None
+            status, hdrs_gz, gz_app = await _http_get(f"{base}/static/app.js", headers={"Accept-Encoding": "gzip"})
+            assert status == 200 and hdrs_gz.get("Content-Encoding") == "gzip"
+            assert len(gz_app) < len(raw_app) * 0.45  # >55% smaller over wire!
+            assert _gzip.decompress(gz_app) == raw_app
+
+            status, _, theme_js = await _http_get(f"{base}/static/theme.js")
+            assert status == 200 and b"AGMTheme" in theme_js
+            status, _, css = await _http_get(f"{base}/static/styles.css")
+            assert status == 200 and b'[data-theme="light"]' in css
         finally:
             server.close()
             await server.wait_closed()

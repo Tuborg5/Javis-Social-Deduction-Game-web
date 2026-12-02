@@ -21,6 +21,7 @@ Security & Zero-Spoiler Guarantees:
 from __future__ import annotations
 
 import asyncio
+import gzip
 import http
 import inspect
 import json
@@ -59,6 +60,14 @@ PROXY_HEADER_NAMES = (
 )
 
 LOCALHOST_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+
+COMPRESSIBLE_EXTENSIONS = {".html", ".css", ".js", ".json", ".svg"}
+
+
+def _dumps(obj: Any) -> str:
+    """Compact JSON serialization (smaller WebSocket frames & faster disk saves)."""
+    return json.dumps(obj, separators=(",", ":"))
 
 
 def _gen_room_code() -> str:
@@ -143,9 +152,10 @@ class GameRoom:
         # ws -> {"role": "host" | "tv" | "player", "player_id": str | None, "is_local_host": bool, "is_proxied": bool}
         self.clients: dict[Any, dict[str, Any]] = {}
 
-        # Cache QR PNG bytes for current URL
+        # Cache QR PNG bytes for current URL & in-memory static file cache (with gzip)
         self._qr_cache_url: str = ""
         self._qr_cache_bytes: bytes = b""
+        self._static_cache: dict[str, tuple[int, str, bytes, bytes | None]] = {}
 
         if self.state_file and self.state_file.exists():
             self._load()
@@ -215,7 +225,7 @@ class GameRoom:
             "engine": self.engine.to_dict() if self.engine else None,
         }
         tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+        tmp.write_text(_dumps(payload), encoding="utf-8")
         os.replace(tmp, self.state_file)
 
     def _load(self) -> None:
@@ -316,9 +326,36 @@ class GameRoom:
             payload["host_url"] = self.host_url
         return payload
 
-    def state_for_client(self, meta: dict[str, Any]) -> dict[str, Any]:
+    def _build_broadcast_snapshot(self) -> dict[str, Any]:
+        """Precompute shared public/room/GM payloads ONCE per broadcast instead of per client."""
+        has_host = any(
+            m.get("role") == "host" and m.get("is_local_host")
+            for m in self.clients.values()
+        )
+        room_full = self.room_public_payload(include_code=True)
+        game_pub = self.engine.public_state() if self.engine else None
+        gm_pub = self.engine.gm_state() if (self.engine and has_host) else None
+        locked_room: dict[str, Any] = {
+            "join_url": self.join_url,
+            "in_game": self.engine is not None,
+            "requires_code": self.require_room_code,
+            "demo_mode": self.demo_mode,
+            "game_type": self.game_type,
+        }
+        if self.demo_mode:
+            locked_room["room_code"] = self.room_code
+            locked_room["lobby_players"] = room_full["lobby_players"]
+        return {
+            "room_full": room_full,
+            "locked_room": locked_room,
+            "game_pub": game_pub,
+            "gm_pub": gm_pub,
+        }
+
+    def state_for_client(self, meta: dict[str, Any], *, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         role = meta.get("role", "player")
         pid = meta.get("player_id")
+        snap = snapshot or self._build_broadcast_snapshot()
 
         # 1. Host Console (strictly localhost-verified)
         if role == "host" and meta.get("is_local_host"):
@@ -328,9 +365,9 @@ class GameRoom:
                 "is_host": True,
                 "is_leader": True,
                 "my_id": None,
-                "room": self.room_public_payload(include_code=True),
-                "game": self.engine.public_state() if self.engine else None,
-                "gm": self.engine.gm_state() if self.engine else None,
+                "room": snap["room_full"],
+                "game": snap["game_pub"],
+                "gm": snap["gm_pub"] if snap["gm_pub"] is not None else (self.engine.gm_state() if self.engine else None),
                 "private": None,
             }
 
@@ -342,8 +379,8 @@ class GameRoom:
                 "is_host": False,
                 "is_leader": False,
                 "my_id": None,
-                "room": self.room_public_payload(include_code=True),
-                "game": self.engine.public_state() if self.engine else None,
+                "room": snap["room_full"],
+                "game": snap["game_pub"],
                 "gm": None,
                 "private": None,
             }
@@ -356,15 +393,7 @@ class GameRoom:
                 "is_host": False,
                 "is_leader": False,
                 "my_id": None,
-                "room": {
-                    "join_url": self.join_url,
-                    "in_game": self.engine is not None,
-                    "requires_code": self.require_room_code,
-                    "demo_mode": self.demo_mode,
-                    "game_type": self.game_type,
-                    # Only expose room_code to unauthenticated client in demo_mode!
-                    **({"room_code": self.room_code, "lobby_players": self.room_public_payload()["lobby_players"]} if self.demo_mode else {}),
-                },
+                "room": snap["locked_room"],
                 "game": None,
                 "gm": None,
                 "private": None,
@@ -378,8 +407,8 @@ class GameRoom:
             "is_host": False,
             "is_leader": is_demo_leader,
             "my_id": pid,
-            "room": self.room_public_payload(include_code=True),
-            "game": self.engine.public_state() if self.engine else None,
+            "room": snap["room_full"],
+            "game": snap["game_pub"],
             "gm": None,
             "private": None,
         }
@@ -789,19 +818,21 @@ class GameRoom:
 
     async def _send(self, ws: Any, payload: dict[str, Any]) -> None:
         try:
-            await ws.send(json.dumps(payload))
+            await ws.send(_dumps(payload))
         except Exception:
             pass
 
     async def broadcast(self) -> None:
-        dead: list[Any] = []
-        for ws, meta in list(self.clients.items()):
-            try:
-                await ws.send(json.dumps(self.state_for_client(meta)))
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.clients.pop(ws, None)
+        items = list(self.clients.items())
+        if not items:
+            return
+        # Compute shared room/game/GM state ONCE for all clients, then fan out concurrently!
+        snapshot = self._build_broadcast_snapshot()
+        frames = [(ws, _dumps(self.state_for_client(meta, snapshot=snapshot))) for ws, meta in items]
+        results = await asyncio.gather(*(ws.send(frame) for ws, frame in frames), return_exceptions=True)
+        for (ws, _), res in zip(frames, results):
+            if isinstance(res, Exception):
+                self.clients.pop(ws, None)
 
     async def handle_ws(self, ws: Any, _path: str | None = None) -> None:
         headers = _ws_headers(ws)
@@ -841,9 +872,11 @@ class GameRoom:
 
         local_host = is_direct_localhost(remote_address, headers)
         proxied = _has_proxy_headers(headers)
+        accept_enc = str(headers.get("accept-encoding", "")) if headers else ""
+        wants_gzip = "gzip" in accept_enc.lower()
 
         if path == "/" or path == "/index.html":
-            return self._serve_static_file("index.html")
+            return self._serve_static_file("index.html", wants_gzip=wants_gzip)
 
         if path == "/host" or path == "/host.html":
             if not local_host:
@@ -852,7 +885,7 @@ class GameRoom:
                     [("Content-Type", "text/plain; charset=utf-8")],
                     b"403 Forbidden: Host Gamemaster Console is only accessible directly on the host computer.",
                 )
-            return self._serve_static_file("host.html")
+            return self._serve_static_file("host.html", wants_gzip=wants_gzip)
 
         if path == "/tv" or path == "/tv.html":
             if proxied:
@@ -861,7 +894,7 @@ class GameRoom:
                     [("Content-Type", "text/plain; charset=utf-8")],
                     b"403 Forbidden: Town Square TV display is only accessible locally.",
                 )
-            return self._serve_static_file("tv.html")
+            return self._serve_static_file("tv.html", wants_gzip=wants_gzip)
 
         if path == "/qr.png":
             body = self.qr_png()
@@ -872,7 +905,7 @@ class GameRoom:
             )
 
         if path == "/api/info":
-            body = json.dumps(self.info_dict(include_code=local_host)).encode("utf-8")
+            body = _dumps(self.info_dict(include_code=local_host)).encode("utf-8")
             return (
                 http.HTTPStatus.OK,
                 [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-cache")],
@@ -883,25 +916,41 @@ class GameRoom:
             rel = path[len("/static/"):]
             if "/" in rel or "\\" in rel or ".." in rel or not rel:
                 return (http.HTTPStatus.FORBIDDEN, [("Content-Type", "text/plain")], b"Forbidden")
-            return self._serve_static_file(rel)
+            return self._serve_static_file(rel, wants_gzip=wants_gzip)
 
         return (http.HTTPStatus.NOT_FOUND, [("Content-Type", "text/plain")], b"Not Found")
 
-    def _serve_static_file(self, filename: str) -> tuple[http.HTTPStatus, list[tuple[str, str]], bytes]:
+    def _serve_static_file(
+        self,
+        filename: str,
+        *,
+        wants_gzip: bool = False,
+    ) -> tuple[http.HTTPStatus, list[tuple[str, str]], bytes]:
         target = (STATIC_DIR / filename).resolve()
         if target.parent != STATIC_DIR.resolve() or not target.is_file():
             return (http.HTTPStatus.NOT_FOUND, [("Content-Type", "text/plain")], b"Not Found")
-        ctype = CONTENT_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        body = target.read_bytes()
-        return (
-            http.HTTPStatus.OK,
-            [
-                ("Content-Type", ctype),
-                ("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0"),
-                ("Pragma", "no-cache"),
-            ],
-            body,
-        )
+
+        mtime_ns = target.stat().st_mtime_ns
+        cached = self._static_cache.get(filename)
+        if cached is None or cached[0] != mtime_ns:
+            suffix = target.suffix.lower()
+            ctype = CONTENT_TYPES.get(suffix) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            raw = target.read_bytes()
+            gz = gzip.compress(raw, compresslevel=6) if suffix in COMPRESSIBLE_EXTENSIONS else None
+            cached = (mtime_ns, ctype, raw, gz)
+            self._static_cache[filename] = cached
+
+        _, ctype, raw, gz = cached
+        resp_headers = [
+            ("Content-Type", ctype),
+            ("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0"),
+            ("Pragma", "no-cache"),
+            ("Vary", "Accept-Encoding"),
+        ]
+        if wants_gzip and gz is not None and len(gz) < len(raw):
+            resp_headers.append(("Content-Encoding", "gzip"))
+            return (http.HTTPStatus.OK, resp_headers, gz)
+        return (http.HTTPStatus.OK, resp_headers, raw)
 
 
 def _uses_modern_websockets_api() -> bool:
