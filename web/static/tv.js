@@ -2,10 +2,15 @@
 (() => {
   "use strict";
 
+  const HOST_TOKEN_KEY = "agm_host_token";
+
   let ws = null;
   let reconnectDelay = 800;
   let state = null;
   let lastQrUrl = "";
+  let savedTvCode = "";
+  let clockOffsetMs = 0;
+  let toastTimer = null;
   const lastKeys = Object.create(null);
 
   const $ = (id) => document.getElementById(id);
@@ -33,6 +38,71 @@
     return val || fallback;
   }
 
+  function showToast(msg) {
+    const el = $("tvToast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3800);
+  }
+
+  function renderBoardHtml(board) {
+    if (!board || !board.items) return "";
+    const tiles = board.items
+      .map(
+        (it) => `<div class="board-tile tone-${esc(it.tone)}">
+          <div class="board-num">${it.count}</div>
+          <div class="board-label">${esc(it.label)}</div>
+        </div>`
+      )
+      .join("");
+    return `<div class="board-grid">${tiles}</div>` + (board.note ? `<div class="small muted" style="margin-top:6px; text-align:center;">${esc(board.note)}</div>` : "");
+  }
+
+  function buildTimerHtml(vt) {
+    if (!vt) return "";
+    const rem = Math.max(0, vt.deadline - (Date.now() + clockOffsetMs) / 1000);
+    const secs = Math.ceil(rem);
+    const m = Math.floor(secs / 60);
+    const s = String(secs % 60).padStart(2, "0");
+    const pct = vt.duration > 0 ? Math.max(0, Math.min(100, (rem / vt.duration) * 100)) : 0;
+    return `
+      <div id="tvLiveTimer" class="timer-banner ${secs <= 10 ? "urgent" : ""}">
+        <div class="timer-row">
+          <span class="small">⏱ Voting Time Remaining</span>
+          <span id="tvLiveClock" class="timer-clock">${m}:${s}</span>
+        </div>
+        <div class="progress-bar"><div id="tvLiveFill" class="progress-fill" style="width:${pct}%"></div></div>
+      </div>`;
+  }
+
+  setInterval(() => {
+    const vt = state?.game?.vote_timer;
+    const el = document.getElementById("tvLiveTimer");
+    if (!vt || !el) return;
+    const rem = Math.max(0, vt.deadline - (Date.now() + clockOffsetMs) / 1000);
+    const secs = Math.ceil(rem);
+    const m = Math.floor(secs / 60);
+    const s = String(secs % 60).padStart(2, "0");
+    const clock = document.getElementById("tvLiveClock");
+    const fill = document.getElementById("tvLiveFill");
+    if (clock) clock.textContent = `${m}:${s}`;
+    if (fill && vt.duration > 0) fill.style.width = `${Math.max(0, Math.min(100, (rem / vt.duration) * 100))}%`;
+    el.classList.toggle("urgent", secs <= 10);
+  }, 250);
+
+  $("tvCodeBtn").addEventListener("click", () => {
+    const code = $("tvCodeInput").value.trim().toUpperCase();
+    if (!code) return showToast("Enter the 4-letter Room Code or Host PIN.");
+    savedTvCode = code;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "tv_login", code }));
+    }
+  });
+  $("tvCodeInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("tvCodeBtn").click();
+  });
+
   function connect() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws`);
@@ -41,14 +111,29 @@
       reconnectDelay = 800;
       $("tvConnDot").className = "dot online";
       $("tvConnText").textContent = "Live (Public)";
-      ws.send(JSON.stringify({ type: "hello", role: "tv" }));
+      const hostToken = localStorage.getItem(HOST_TOKEN_KEY) || null;
+      ws.send(JSON.stringify({ type: "hello", role: "tv", host_token: hostToken, code: savedTvCode || undefined }));
     };
 
     ws.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "error") {
+        showToast(msg.message || "Error");
+        return;
+      }
+      if (msg.type === "tv_auth_required") {
+        $("tvLoginView").classList.remove("hidden");
+        $("tvMainShell").classList.add("hidden");
+        return;
+      }
       if (msg.type === "state") {
         state = msg;
+        if (msg.game?.vote_timer?.server_now) {
+          clockOffsetMs = msg.game.vote_timer.server_now * 1000 - Date.now();
+        }
+        $("tvLoginView").classList.add("hidden");
+        $("tvMainShell").classList.remove("hidden");
         render();
       }
     };
@@ -78,6 +163,10 @@
     if (!state) return;
     const { room, game } = state;
 
+    if (window.AGMTheme) {
+      window.AGMTheme.setGameTheme(game?.theme || room.theme || "tb");
+    }
+
     $("tvRoomCode").textContent = room.room_code;
     $("tvLobbyCode").textContent = room.room_code;
     $("tvJoinUrl").textContent = room.join_url;
@@ -91,10 +180,26 @@
       ? `Scan the QR code from <strong>any phone</strong> (works on eduroam, Wi-Fi, or cellular!) and enter the 4-letter code.<br /><strong>Zero-Spoiler Screen:</strong> Secret roles are never shown here until Game Over.`
       : `Connect to the same Wi-Fi, scan the QR code, and enter the 4-letter code.<br /><strong>Zero-Spoiler Screen:</strong> Secret roles are never shown here until Game Over.`;
 
-    $("tvGameMode").textContent =
-      room.game_type === "botc"
-        ? "Blood on the Clocktower — Trouble Brewing"
-        : "Town of Javis — 25 Roles Mafia";
+    const tvModeTitles = {
+      botc: "Blood on the Clocktower — Trouble Brewing",
+      botc_bmr: "Blood on the Clocktower — Bad Moon Rising",
+      botc_snv: "Blood on the Clocktower — Sects & Violets",
+      botc_live: "Blood on the Clocktower — Trouble Brewing (Live Storyteller)",
+      botc_bmr_live: "Blood on the Clocktower — Bad Moon Rising (Live Storyteller)",
+      botc_snv_live: "Blood on the Clocktower — Sects & Violets (Live Storyteller)",
+      javis: "Town of Javis — 25 Roles Mafia",
+    };
+    $("tvGameMode").textContent = tvModeTitles[game?.game_type || room.game_type] || "Jarvis Game Suite";
+
+    // Board of the Game (Role Counts)
+    const activeBoard = game?.board || room.board;
+    const bWrap = $("tvBoardWrap");
+    if (activeBoard && activeBoard.items) {
+      bWrap.classList.remove("hidden");
+      memoHtml("tvBoardWrap", JSON.stringify(activeBoard), () => renderBoardHtml(activeBoard));
+    } else {
+      bWrap.classList.add("hidden");
+    }
 
     if (!game) {
       $("tvPhaseTitle").textContent = "Lobby Open — Scan & Enter Code!";
@@ -117,7 +222,7 @@
         sublabel: p.is_bot ? "Bot" : p.connected ? "Ready" : "Offline",
       }));
       const center = { centerTop: `${room.lobby_players.length}`, centerBottom: "players" };
-      const theme = window.AGMTheme ? window.AGMTheme.get() : "dark";
+      const theme = window.AGMTheme ? `${window.AGMTheme.get()}:${window.AGMTheme.getGameTheme()}` : "dark:tb";
       memoHtml("tvTableWrap", theme + ":" + JSON.stringify([seats, center]), () => buildTableSvg(seats, center));
       return;
     }
@@ -128,11 +233,16 @@
     $("tvAliveBadge").textContent = `${game.alive_count} / ${game.players.length} alive`;
 
     const headlines = {
+      night: [`Night ${game.night} — Eyes Closed`, "The real-world Storyteller is waking players around the circle"],
+      day: [`Day ${game.day} — Town Square`, `Discuss, nominate & raise hands in person! Needs ${game.votes_needed} votes for the block`],
       night_actions: [`Night ${game.night} — Check Your Phones`, "Submit your night choice (or tap Confirm Ready)"],
       night_ravenkeeper: [`Night ${game.night} — Finalizing...`, "A night event is resolving..."],
       night_results: [`Night ${game.night} — Read Your Report`, "Tap Ready for Day once you've read your phone"],
       day_discussion: [`Day ${game.day} — Town Square`, `Discuss & nominate! Needs ${game.votes_needed} votes for the block`],
-      day_vote: [`Vote on ${game.vote?.nominee_label || ""}`, `Raise or lower your hand on your phone!`],
+      day_vote: [
+        `${game.live_gm ? "Manual Vote" : "Vote"} on ${game.vote?.nominee_label || ""}`,
+        game.live_gm ? "Raise your hand in person as the Storyteller counts around the circle!" : "Raise or lower your hand on your phone!",
+      ],
       day_nominations: [`Day ${game.day} — Nominations`, `Needs ${game.nominations?.needed || "?"} votes to put someone on trial`],
       day_trial: [`Trial: ${game.trial?.accused_label || ""}`, "Hear the defense, then cast your secret verdict!"],
       game_over: [`${game.winner} Wins!`, game.win_reason || "Full role reveal below"],
@@ -178,7 +288,7 @@
           : `Day ${game.day}`,
       centerBottom: game.phase === "game_over" ? "WINS!" : `${game.alive_count} alive`,
     };
-    const theme = window.AGMTheme ? window.AGMTheme.get() : "dark";
+    const theme = window.AGMTheme ? `${window.AGMTheme.get()}:${window.AGMTheme.getGameTheme()}` : "dark:tb";
     memoHtml("tvTableWrap", theme + ":" + JSON.stringify([tablePlayers, center]), () => buildTableSvg(tablePlayers, center));
 
     // Spotlight Card
@@ -188,24 +298,30 @@
       const namesById = Object.fromEntries(game.players.map((p) => [p.id, p.name]));
       const hands = v.yes_ids.map((id) => namesById[id] || id).join(", ") || "None yet";
       spot.classList.remove("hidden");
-      memoHtml("tvSpotlightCard", "vote:" + JSON.stringify(v), () => `
+      memoHtml("tvSpotlightCard", "vote:" + JSON.stringify([v, game.vote_timer?.deadline]), () => `
         <div class="card-title">
-          <span>Active Vote: ${esc(v.nominee_label)}</span>
+          <span>${v.manual ? "Manual Vote" : "Active Vote"}: ${esc(v.nominee_label)}</span>
           <span class="badge badge-evil">${v.yes_count} / ${v.needed} needed</span>
         </div>
+        ${buildTimerHtml(game.vote_timer)}
         <div class="alert-banner alert-gold" style="margin:6px 0;">
           <strong>Hands Raised (${v.yes_count}):</strong> ${esc(hands)}
         </div>
-        <div class="small muted">${v.responded_count} / ${v.eligible_count} eligible voters have responded.</div>
+        <div class="small muted">${
+          v.manual
+            ? `Nominated by ${esc(v.nominator_label)} • Storyteller counting hands live (${v.eligible_count} eligible).`
+            : `${v.responded_count} / ${v.eligible_count} eligible voters have responded.`
+        }</div>
       `);
     } else if (game.phase === "day_trial" && game.trial) {
       const tr = game.trial;
       spot.classList.remove("hidden");
-      memoHtml("tvSpotlightCard", "trial:" + JSON.stringify(tr), () => `
+      memoHtml("tvSpotlightCard", "trial:" + JSON.stringify([tr, game.vote_timer?.deadline]), () => `
         <div class="card-title">
           <span>On Trial: ${esc(tr.accused_label)}</span>
           <span class="badge badge-evil">${tr.voted_count} / ${tr.eligible_count} voted</span>
         </div>
+        ${buildTimerHtml(game.vote_timer)}
         <div class="muted">Secret votes are being cast on phones...</div>
       `);
     } else if (game.block_label) {
@@ -251,6 +367,12 @@
         }
         if (game.reveal.drunk_shown_as) {
           parts.push(`<div class="alert-banner alert-blue" style="margin:0;"><strong>The Drunk</strong> thought they were the <strong>${esc(game.reveal.drunk_shown_as)}</strong></div>`);
+        }
+        if (game.reveal.lunatic_shown_as) {
+          parts.push(`<div class="alert-banner alert-crimson" style="margin:0;"><strong>The Lunatic</strong> thought they were the <strong>${esc(game.reveal.lunatic_shown_as)}</strong></div>`);
+        }
+        if (game.reveal.good_twin_label) {
+          parts.push(`<div class="alert-banner alert-blue" style="margin:0;"><strong>Good Twin:</strong> ${esc(game.reveal.good_twin_label)}</div>`);
         }
         if (game.reveal.red_herring_label) {
           parts.push(`<div class="alert-banner alert-blue" style="margin:0;"><strong>Fortune Teller Red Herring:</strong> ${esc(game.reveal.red_herring_label)}</div>`);

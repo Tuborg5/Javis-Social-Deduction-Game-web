@@ -11,7 +11,7 @@ Run this file to make two demo pictures:
 
 from PIL import Image, ImageDraw, ImageFont
 
-from botc_roles import TOWNSFOLK, OUTSIDERS, MINIONS
+from botc_roles import botc_role_category
 
 
 WIDTH, HEIGHT = 1200, 700   # size of the picture in pixels
@@ -90,13 +90,7 @@ def get_font(size: int):
 
 
 def role_category(role: str) -> str:
-    if role in TOWNSFOLK:
-        return "Townsfolk"
-    if role in OUTSIDERS:
-        return "Outsider"
-    if role in MINIONS:
-        return "Minion"
-    return "Demon"
+    return botc_role_category(role)
 
 
 def draw_table(players: list[dict], show_roles: bool = False) -> Image.Image:

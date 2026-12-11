@@ -89,6 +89,51 @@ def test_librarian_zero_outsiders_when_none_in_play():
     assert any("0 Outsiders" in m for m in eng.night_briefings["p1"])
 
 
+def test_investigator_always_gets_one_evil_and_one_good():
+    """Healthy Investigator must always be shown 1 Evil player and 1 Good player (even with 3 Minions + Recluse)."""
+    import re
+    from web.botc_engine import is_evil_role
+
+    players = make_players(13)
+    setup = {
+        "roles": {
+            "p1": "Investigator", "p2": "Chef", "p3": "Empath", "p4": "Washerwoman",
+            "p5": "Monk", "p6": "Soldier", "p7": "Mayor", "p8": "Virgin",
+            "p9": "Recluse", "p10": "Baron", "p11": "Spy", "p12": "Scarlet Woman", "p13": "Imp",
+        },
+        "drunk_shown_as": None,
+        "bluffs": ["Slayer", "Undertaker", "Ravenkeeper"],
+        "red_herring_id": "p2",
+    }
+    for seed in range(60):
+        eng = BotcEngine(players, misregister_prob=0.5, rng=random.Random(seed), preset_setup=setup)
+        submit_all_night(eng)
+        msg = next(m for m in eng.night_briefings["p1"] if "Investigator" in m)
+        seats = [int(s) for s in re.findall(r"#(\d+)\s+Player", msg)]
+        assert len(seats) == 2, f"Expected 2 seats in: {msg}"
+        pids = [f"p{s}" for s in seats]
+        evil_count = sum(1 for p in pids if is_evil_role(eng.roles[p]))
+        assert evil_count == 1, f"Expected 1 evil + 1 good, got {pids} ({[eng.roles[p] for p in pids]}) in: {msg}"
+
+
+def test_botc_board_counts_public_and_never_spoils_baron():
+    players = make_players(7)
+    setup = {
+        "roles": {
+            "p1": "Washerwoman", "p2": "Chef", "p3": "Empath",
+            "p4": "Butler", "p5": "Saint", "p6": "Baron", "p7": "Imp",
+        },
+        "drunk_shown_as": None,
+        "bluffs": ["Monk", "Soldier", "Mayor"],
+        "red_herring_id": "p1",
+    }
+    eng = BotcEngine(players, rng=random.Random(1), preset_setup=setup)
+    board = eng.public_state()["board"]
+    counts = {item["label"]: item["count"] for item in board["items"]}
+    # Base 7-player Trouble Brewing counts are 5/0/1/1 even though Baron changed actual roles to 3/2/1/1!
+    assert counts == {"Townsfolk": 5, "Outsiders": 0, "Minions": 1, "Demon": 1}
+
+
 def test_fortune_teller_red_herring_and_poison():
     players = make_players(5)
     setup = {
@@ -432,6 +477,112 @@ def test_recluse_and_spy_misregistration_and_spy_grimoire():
     assert any("**2**" in m for m in eng.night_briefings["p1"])
     # Spy gets Grimoire
     assert any("Spy Grimoire" in m and "Imp" in m for m in eng.night_briefings["p4"])
+
+
+def test_evil_team_info_given_before_night1_actions_and_on_later_nights():
+    """Demons and Minions must learn their teammates before submitting any Night 1 action."""
+    players = make_players(10)
+    setup = {
+        "roles": {
+            "p1": "Washerwoman", "p2": "Librarian", "p3": "Chef", "p4": "Empath",
+            "p5": "Monk", "p6": "Soldier", "p7": "Drunk",
+            "p8": "Poisoner", "p9": "Scarlet Woman", "p10": "Imp",
+        },
+        "drunk_shown_as": "Fortune Teller",
+        "bluffs": ["Mayor", "Virgin", "Slayer"],
+        "red_herring_id": "p1",
+    }
+    eng = BotcEngine(players, misregister_prob=0.0, rng=random.Random(1), preset_setup=setup)
+    assert eng.phase == "night_actions"
+    assert eng.night == 1
+    assert eng.night_submissions == {}
+
+    # 1. Poisoner (p8) sees Demon (p10) & fellow Minion (p9) BEFORE picking Night 1 target!
+    p8 = eng.player_state("p8")
+    assert any("Minion Info" in e["text"] and "Player10" in e["text"] and "Player9" in e["text"] for e in p8["private_log"])
+    assert any("Player10" in line for line in p8["me"]["extra_info"])
+    assert any("Player9" in line for line in p8["me"]["extra_info"])
+    assert "Player10" in p8["action"]["evil_info"] and "Player9" in p8["action"]["evil_info"]
+    assert p8["action"]["teammates"] == {"p10": "Demon", "p9": "Minion"}
+
+    # 2. Scarlet Woman (p9) sees Demon & fellow Minion on Night 1 decoy screen too!
+    p9 = eng.player_state("p9")
+    assert any("Minion Info" in e["text"] and "Player10" in e["text"] and "Player8" in e["text"] for e in p9["private_log"])
+    assert "Player10" in p9["action"]["evil_info"] and "Player8" in p9["action"]["evil_info"]
+
+    # 3. Imp (p10) sees Minions (p8, p9) & bluffs immediately before Night 1 finishes!
+    p10 = eng.player_state("p10")
+    assert any("Demon Info" in e["text"] and "Player8" in e["text"] and "Player9" in e["text"] and "Mayor" in e["text"] for e in p10["private_log"])
+    assert any("Player8" in line and "Player9" in line for line in p10["me"]["extra_info"])
+    assert any("Mayor" in line for line in p10["me"]["extra_info"])
+    assert "Player8" in p10["action"]["evil_info"] and "Player9" in p10["action"]["evil_info"]
+
+    # 4. Good players and the Drunk NEVER see evil_info or teammates!
+    for good_pid in ("p1", "p2", "p3", "p4", "p5", "p6", "p7"):
+        st = eng.player_state(good_pid)
+        assert st["me"]["extra_info"] == []
+        assert "evil_info" not in st["action"]
+        assert "teammates" not in st["action"]
+        assert not any("Minion Info" in e["text"] or "Demon Info" in e["text"] for e in st["private_log"])
+
+    # Resolve Night 1 -> Night 1 report still includes Evil Info, WITHOUT duplicating private_log entries
+    submit_all_night(eng, overrides={"p8": ["p1"], "p7": ["p2", "p3"]})
+    assert eng.phase == "night_results"
+    assert sum(1 for e in eng.private_logs["p8"] if "Minion Info" in e["text"]) == 1
+    assert sum(1 for e in eng.private_logs["p10"] if "Demon Info" in e["text"]) == 1
+    assert any("Minion Info" in m for m in eng.night_briefings["p8"])
+    assert any("Demon Info" in m for m in eng.night_briefings["p10"])
+
+    # Advance to Night 2 -> Imp & Poisoner both see teammates tagged on their Night 2 target pickers!
+    advance_dawn(eng)
+    eng.toggle_end_day_ready("p1", force=True)
+    assert eng.phase == "night_actions" and eng.night == 2
+    p10_n2 = eng.player_state("p10")
+    assert p10_n2["action"]["type"] == "pick_players"
+    assert p10_n2["action"]["teammates"] == {"p8": "Minion", "p9": "Minion"}
+    assert "Player8" in p10_n2["action"]["evil_info"]
+    p8_n2 = eng.player_state("p8")
+    assert p8_n2["action"]["teammates"] == {"p10": "Demon", "p9": "Minion"}
+
+    # Imp star-passes to Scarlet Woman (p9) -> on Night 3, new Imp (p9) still sees fellow Minion (p8) tagged,
+    # and Poisoner (p8) is NOT leaked that p9 became Imp!
+    submit_all_night(eng, overrides={"p5": ["p1"], "p8": ["p2"], "p7": ["p3", "p4"], "p10": ["p10"]})
+    advance_dawn(eng)
+    eng.toggle_end_day_ready("p1", force=True)
+    assert eng.phase == "night_actions" and eng.night == 3
+    assert eng.roles["p9"] == "Imp"
+    p9_n3 = eng.player_state("p9")
+    assert p9_n3["action"]["type"] == "pick_players"
+    assert p9_n3["action"]["teammates"] == {"p10": "Demon", "p8": "Minion"}
+    assert "Starting Demon" in p9_n3["action"]["evil_info"]
+    p8_n3 = eng.player_state("p8")
+    assert p8_n3["action"]["teammates"] == {"p10": "Demon", "p9": "Minion"}
+
+
+def test_small_game_evil_info_toggle_before_night1_actions():
+    players = make_players(5)
+    setup = {
+        "roles": {"p1": "Chef", "p2": "Empath", "p3": "Washerwoman", "p4": "Poisoner", "p5": "Imp"},
+        "drunk_shown_as": None,
+        "bluffs": ["Monk", "Soldier", "Mayor"],
+        "red_herring_id": "p1",
+    }
+
+    # Default (small_game_evil_info=False): 5p Teensyville does not reveal teammates
+    eng_off = BotcEngine(players, small_game_evil_info=False, rng=random.Random(1), preset_setup=setup)
+    p4_off = eng_off.player_state("p4")
+    assert "Small game" in p4_off["action"]["evil_info"]
+    assert "teammates" not in p4_off["action"]
+    assert "Player5" not in str(p4_off["private_log"])
+
+    # Enabled (small_game_evil_info=True): 5p Evil players learn teammates BEFORE Night 1 actions!
+    eng_on = BotcEngine(players, small_game_evil_info=True, rng=random.Random(1), preset_setup=setup)
+    p4_on = eng_on.player_state("p4")
+    assert p4_on["action"]["teammates"] == {"p5": "Demon"}
+    assert "Player5" in p4_on["action"]["evil_info"]
+    p5_on = eng_on.player_state("p5")
+    assert "Player4" in p5_on["action"]["evil_info"]
+    assert "Monk" in p5_on["action"]["evil_info"]
 
 
 def test_serialization_roundtrip_and_zero_spoilers():

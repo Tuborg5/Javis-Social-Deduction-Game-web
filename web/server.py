@@ -1,21 +1,14 @@
 """
-Single-port HTTP + WebSocket server for Autonomous Game Master.
+Single-port HTTP + WebSocket server for Jarvis Game Suite.
 
 Serves:
   GET /              -> Player Login & Mobile Controller (4-letter room code required)
-  GET /host          -> Host Gamemaster Control Panel (LOCALHOST ONLY — blocked via Cloudflare!)
-  GET /tv            -> Public Town Square Display (LOCAL/LAN ONLY — blocked via Cloudflare!)
-  GET /static/<file> -> Static CSS/JS assets
-  GET /qr.png        -> Live PNG QR code pointing to join URL (contains NO secret room code)
-  GET /api/info      -> Public server info JSON (never exposes room_code externally)
-  WS  /ws            -> Real-time bidirectional game state & actions
-
-Security & Zero-Spoiler Guarantees:
-  - External players on play.jarvisgamesuite.dk MUST enter the 4-letter Room Code to join.
-  - Unauthenticated clients receive ZERO room code, ZERO player names, and ZERO game state.
-  - /host and WS role="host" are strictly restricted to direct localhost (127.0.0.1 / ::1)
-    with NO proxy/Cloudflare headers (CF-Connecting-IP / CF-Ray / X-Forwarded-For).
-  - Secret roles are never printed to stdout/stderr.
+  GET /host          -> Host Gamemaster Control Panel (auto-auth on localhost, Host PIN on domain!)
+  GET /tv            -> Public Town Square Display (auto-auth locally, Room Code/Host PIN on domain!)
+  GET /static/<file> -> Static CSS/JS assets (RAM cached + gzip compressed)
+  GET /qr.png        -> Live PNG QR code pointing to join URL (no secret room code inside)
+  GET /api/info      -> Public server info JSON (never exposes room_code or host_pin externally)
+  WS  /ws            -> Real-time bidirectional game state, private player DMs, and voting timers
 """
 
 from __future__ import annotations
@@ -29,14 +22,26 @@ import mimetypes
 import os
 import random
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
 import websockets
 
-from web.botc_engine import MAX_PLAYERS as BOTC_MAX, MIN_PLAYERS as BOTC_MIN, BotcEngine
+from web.botc_engine import (
+    MAX_PLAYERS as BOTC_MAX,
+    MIN_PLAYERS as BOTC_MIN,
+    BotcEngine,
+    botc_board_counts,
+)
+from web.botc_live_engine import BotcLiveEngine
 from web.bots import next_bot_name, run_bot_turns, trigger_bot_nomination
-from web.javis_engine import MAX_PLAYERS as JAVIS_MAX, MIN_PLAYERS as JAVIS_MIN, JavisEngine
+from web.javis_engine import (
+    MAX_PLAYERS as JAVIS_MAX,
+    MIN_PLAYERS as JAVIS_MIN,
+    JavisEngine,
+    javis_board_counts,
+)
 from web.lan import detect_lan_ip, make_qr_png
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -60,9 +65,16 @@ PROXY_HEADER_NAMES = (
 )
 
 LOCALHOST_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
-
-
 COMPRESSIBLE_EXTENSIONS = {".html", ".css", ".js", ".json", ".svg"}
+
+BOTC_AUTO_TYPES = {"botc": "tb", "botc_bmr": "bmr", "botc_snv": "snv"}
+BOTC_LIVE_TYPES = {"botc_live": "tb", "botc_bmr_live": "bmr", "botc_snv_live": "snv"}
+ALL_BOTC_TYPES = {**BOTC_AUTO_TYPES, **BOTC_LIVE_TYPES}
+ALL_GAME_TYPES = set(ALL_BOTC_TYPES) | {"javis"}
+
+
+def game_type_theme(game_type: str) -> str:
+    return ALL_BOTC_TYPES.get(game_type, "javis")
 
 
 def _dumps(obj: Any) -> str:
@@ -71,9 +83,13 @@ def _dumps(obj: Any) -> str:
 
 
 def _gen_room_code() -> str:
-    # Avoid ambiguous letters I/O/L
     alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ"
     return "".join(secrets.choice(alphabet) for _ in range(4))
+
+
+def _gen_host_pin() -> str:
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 def _has_proxy_headers(headers: Any) -> bool:
@@ -95,13 +111,11 @@ def _extract_remote_ip(remote_address: Any) -> str:
 
 
 def is_direct_localhost(remote_address: Any, headers: Any) -> bool:
-    """True ONLY for direct connections from the host PC (never via Cloudflare or LAN)."""
     ip = _extract_remote_ip(remote_address)
     return ip in LOCALHOST_IPS and not _has_proxy_headers(headers)
 
 
 def _ws_headers(ws: Any) -> Any:
-    # websockets 10-12: ws.request_headers; websockets 13+: ws.request.headers
     if hasattr(ws, "request_headers"):
         return ws.request_headers
     req = getattr(ws, "request", None)
@@ -111,7 +125,7 @@ def _ws_headers(ws: Any) -> Any:
 
 
 class GameRoom:
-    """Manages room code login, host control, game engine lifecycle, persistence, and WebSockets."""
+    """Manages room code login, domain Host PIN auth, game lifecycle, private DMs, vote timer, and WS clients."""
 
     def __init__(
         self,
@@ -124,6 +138,7 @@ class GameRoom:
         demo_mode: bool = False,
         demo_bots: int = 0,
         require_room_code: bool | None = None,
+        host_pin: str | None = None,
     ):
         self.lan_ip = lan_ip or detect_lan_ip()
         self.port = port
@@ -134,31 +149,45 @@ class GameRoom:
         self.require_room_code: bool = (not self.demo_mode) if require_room_code is None else bool(require_room_code)
 
         self.room_code: str = _gen_room_code()
-        self.game_type: str = "botc"  # "botc" | "javis"
+        self.host_pin: str = (host_pin.strip().upper() if host_pin else _gen_host_pin())
+        self.host_session_token: str = secrets.token_urlsafe(24)
+
+        self.game_type: str = "botc"  # "botc" | "botc_live" | "javis"
         self.config: dict[str, Any] = {
             "small_game_evil_info": False,
             "misregister_prob": 0.5,
+            "vote_timer_seconds": 45,  # 0 = Off
         }
 
-        # Lobby members (preserved across rounds so the same group can replay instantly)
         self.lobby_players: list[dict[str, Any]] = []  # [{id, name, token, is_bot?}]
         self.leader_id: str | None = None              # Used only in demo_mode
         self.next_player_num: int = 1
 
-        # Active engine (None when in lobby)
-        self.engine: BotcEngine | JavisEngine | None = None
+        self.engine: BotcEngine | BotcLiveEngine | JavisEngine | None = None
+
+        # Private 1-on-1 player chats (key: "p1|p2" sorted)
+        self.private_chats: dict[str, list[dict[str, Any]]] = {}
+        self._next_chat_id: int = 1
+
+        # Active voting timer state
+        self.vote_deadline: float | None = None
+        self.vote_duration: int = 0
+        self._vote_timer_key: str | None = None
+        self._vote_timer_task: asyncio.Task | None = None
 
         # Live WebSocket connections
-        # ws -> {"role": "host" | "tv" | "player", "player_id": str | None, "is_local_host": bool, "is_proxied": bool}
+        # ws -> {"role", "player_id", "is_local_host", "is_proxied", "host_authed", "tv_authed"}
         self.clients: dict[Any, dict[str, Any]] = {}
 
-        # Cache QR PNG bytes for current URL & in-memory static file cache (with gzip)
+        # Caches
         self._qr_cache_url: str = ""
         self._qr_cache_bytes: bytes = b""
         self._static_cache: dict[str, tuple[int, str, bytes, bytes | None]] = {}
 
         if self.state_file and self.state_file.exists():
             self._load()
+            if host_pin:
+                self.host_pin = host_pin.strip().upper()
 
         if demo_bots > 0 and not self.lobby_players and self.engine is None:
             for _ in range(min(demo_bots, BOTC_MAX - 1)):
@@ -172,10 +201,14 @@ class GameRoom:
 
     @property
     def tv_url(self) -> str:
+        if self.public_url:
+            return f"{self.public_url}/tv"
         return f"http://127.0.0.1:{self.port}/tv"
 
     @property
     def host_url(self) -> str:
+        if self.public_url:
+            return f"{self.public_url}/host"
         return f"http://127.0.0.1:{self.port}/host"
 
     def set_public_url(self, url: str | None) -> None:
@@ -208,8 +241,11 @@ class GameRoom:
             data["player_count"] = len(self.lobby_players)
         return data
 
+    def shutdown(self) -> None:
+        self._cancel_vote_timer()
+
     # ------------------------------------------------------------------
-    # Persistence (atomic JSON write)
+    # Persistence (atomic compact JSON write)
     # ------------------------------------------------------------------
 
     def _save(self) -> None:
@@ -217,11 +253,15 @@ class GameRoom:
             return
         payload = {
             "room_code": self.room_code,
+            "host_pin": self.host_pin,
+            "host_session_token": self.host_session_token,
             "game_type": self.game_type,
             "config": self.config,
             "lobby_players": self.lobby_players,
             "leader_id": self.leader_id,
             "next_player_num": self.next_player_num,
+            "private_chats": self.private_chats,
+            "next_chat_id": self._next_chat_id,
             "engine": self.engine.to_dict() if self.engine else None,
         }
         tmp = self.state_file.with_suffix(".tmp")
@@ -234,19 +274,175 @@ class GameRoom:
         try:
             data = json.loads(self.state_file.read_text(encoding="utf-8"))
             self.room_code = data.get("room_code", self.room_code)
+            self.host_pin = data.get("host_pin", self.host_pin)
+            self.host_session_token = data.get("host_session_token", self.host_session_token)
             self.game_type = data.get("game_type", "botc")
             self.config.update(data.get("config", {}))
             self.lobby_players = data.get("lobby_players", [])
             self.leader_id = data.get("leader_id")
             self.next_player_num = data.get("next_player_num", len(self.lobby_players) + 1)
+            self.private_chats = data.get("private_chats", {})
+            self._next_chat_id = data.get("next_chat_id", 1)
             eng_data = data.get("engine")
             if eng_data:
-                if eng_data.get("game_type") == "botc":
+                egt = eng_data.get("game_type")
+                if egt in BOTC_AUTO_TYPES:
                     self.engine = BotcEngine.from_dict(eng_data, rng=self.rng)
-                elif eng_data.get("game_type") == "javis":
+                elif egt in BOTC_LIVE_TYPES:
+                    self.engine = BotcLiveEngine.from_dict(eng_data, rng=self.rng)
+                elif egt == "javis":
                     self.engine = JavisEngine.from_dict(eng_data, rng=self.rng)
         except Exception:
             pass
+
+    # ------------------------------------------------------------------
+    # Voting Timer Management
+    # ------------------------------------------------------------------
+
+    def _active_vote_key(self) -> str | None:
+        if self.engine is None:
+            return None
+        if isinstance(self.engine, BotcEngine) and self.engine.phase == "day_vote" and self.engine.vote_on:
+            return f"botc:{self.engine.day}:{self.engine.vote_on}"
+        if isinstance(self.engine, JavisEngine) and self.engine.phase == "day_trial" and self.engine.on_trial:
+            return f"javis:{self.engine.day}:{self.engine.on_trial}:{self.engine.trials_today}"
+        return None
+
+    def _cancel_vote_timer(self) -> None:
+        if self._vote_timer_task is not None and not self._vote_timer_task.done():
+            try:
+                if self._vote_timer_task is not asyncio.current_task():
+                    self._vote_timer_task.cancel()
+            except RuntimeError:
+                self._vote_timer_task.cancel()
+        self._vote_timer_task = None
+        self.vote_deadline = None
+        self.vote_duration = 0
+        self._vote_timer_key = None
+
+    def _schedule_vote_timer_task(self, key: str, delay: float) -> None:
+        if self._vote_timer_task is not None and not self._vote_timer_task.done():
+            self._vote_timer_task.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _expire() -> None:
+            try:
+                await asyncio.sleep(max(0.05, delay))
+                if self._active_vote_key() != key or self.engine is None:
+                    return
+                if isinstance(self.engine, BotcEngine) and self.engine.phase == "day_vote":
+                    self.engine.close_vote()
+                elif isinstance(self.engine, JavisEngine) and self.engine.phase == "day_trial":
+                    self.engine.close_trial()
+                if self.bot_ids():
+                    run_bot_turns(self.engine, self.bot_ids(), self.rng)
+                self._cancel_vote_timer()
+                self._save()
+                await self.broadcast()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                self._cancel_vote_timer()
+
+        self._vote_timer_task = loop.create_task(_expire())
+
+    def _sync_vote_timer(self) -> None:
+        key = self._active_vote_key()
+        if key is None:
+            if self._vote_timer_key is not None or self.vote_deadline is not None:
+                self._cancel_vote_timer()
+            return
+        if key == self._vote_timer_key:
+            return
+
+        secs = int(self.config.get("vote_timer_seconds", 0) or 0)
+        if secs <= 0:
+            self._cancel_vote_timer()
+            self._vote_timer_key = key
+            return
+
+        self._vote_timer_key = key
+        self.vote_duration = secs
+        self.vote_deadline = time.time() + secs
+        self._schedule_vote_timer_task(key, secs)
+
+    def _extend_vote_timer(self, extra_seconds: int = 15) -> None:
+        key = self._active_vote_key()
+        if key is None:
+            raise ValueError("No active vote or trial to extend.")
+        extra = max(5, min(120, int(extra_seconds)))
+        now = time.time()
+        base = self.vote_deadline if (self.vote_deadline and self.vote_deadline > now) else now
+        self.vote_deadline = base + extra
+        self.vote_duration = max(self.vote_duration, int(round(self.vote_deadline - now)))
+        self._vote_timer_key = key
+        self._schedule_vote_timer_task(key, self.vote_deadline - now)
+
+    def _vote_timer_payload(self) -> dict[str, Any] | None:
+        if self.vote_deadline is None or self._active_vote_key() is None:
+            return None
+        now = time.time()
+        return {
+            "deadline": self.vote_deadline,
+            "duration": self.vote_duration,
+            "remaining_seconds": max(0, int(round(self.vote_deadline - now))),
+            "server_now": now,
+        }
+
+    # ------------------------------------------------------------------
+    # Private Player-to-Player Chat
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _chat_pair_key(a: str, b: str) -> str:
+        return "|".join(sorted((a, b)))
+
+    def _send_private_chat(self, sender_id: str, target_id: str, text: str) -> None:
+        if self.engine is None:
+            raise ValueError("Private chat is available once the game starts.")
+        if sender_id not in self.engine.players or target_id not in self.engine.players:
+            raise ValueError("Unknown player.")
+        if sender_id == target_id:
+            raise ValueError("You cannot message yourself.")
+        if self.engine.phase.startswith("night"):
+            raise ValueError("Private whispers are only open during the Day!")
+
+        if isinstance(self.engine, JavisEngine):
+            if self.engine.phase in ("day_nominations", "day_trial") and sender_id == self.engine.blackmailed_id:
+                raise ValueError("You are blackmailed and cannot send messages today!")
+            if sender_id not in self.engine.alive and target_id in self.engine.alive:
+                raise ValueError("Dead players cannot message living players in Town of Javis.")
+
+        clean = text.strip()[:300]
+        if not clean:
+            return
+
+        key = self._chat_pair_key(sender_id, target_id)
+        msgs = self.private_chats.setdefault(key, [])
+        msgs.append({
+            "id": self._next_chat_id,
+            "from": sender_id,
+            "to": target_id,
+            "text": clean,
+            "ts": round(time.time(), 1),
+        })
+        self._next_chat_id += 1
+        if len(msgs) > 80:
+            self.private_chats[key] = msgs[-80:]
+
+    def _chats_for_player(self, pid: str) -> dict[str, list[dict[str, Any]]]:
+        """Return {other_player_id: [messages]} strictly for threads involving pid."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        for key, msgs in self.private_chats.items():
+            a, b = key.split("|", 1)
+            if a == pid:
+                out[b] = msgs
+            elif b == pid:
+                out[a] = msgs
+        return out
 
     # ------------------------------------------------------------------
     # Player & Bot helpers
@@ -273,7 +469,7 @@ class GameRoom:
     def add_bot_player(self) -> dict[str, Any]:
         if self.engine is not None:
             raise ValueError("Cannot add bots after game has started.")
-        max_p = BOTC_MAX if self.game_type == "botc" else JAVIS_MAX
+        max_p = BOTC_MAX if self.game_type in ALL_BOTC_TYPES else JAVIS_MAX
         if len(self.lobby_players) >= max_p:
             raise ValueError(f"Lobby is full (max {max_p} players).")
         pid = f"p{self.next_player_num}"
@@ -292,10 +488,16 @@ class GameRoom:
                 return
         raise ValueError("No bots to remove.")
 
+    def _current_lobby_board(self) -> dict[str, Any] | None:
+        n = len(self.lobby_players)
+        if self.game_type in ALL_BOTC_TYPES:
+            return botc_board_counts(n, script=ALL_BOTC_TYPES[self.game_type])
+        return javis_board_counts(n)
+
     def room_public_payload(self, *, include_code: bool = False) -> dict[str, Any]:
         connected = self.connected_player_ids()
-        min_p = BOTC_MIN if self.game_type == "botc" else JAVIS_MIN
-        max_p = BOTC_MAX if self.game_type == "botc" else JAVIS_MAX
+        min_p = BOTC_MIN if self.game_type in ALL_BOTC_TYPES else JAVIS_MIN
+        max_p = BOTC_MAX if self.game_type in ALL_BOTC_TYPES else JAVIS_MAX
         payload: dict[str, Any] = {
             "join_url": self.join_url,
             "is_tunneled": bool(self.public_url),
@@ -303,7 +505,10 @@ class GameRoom:
             "demo_mode": self.demo_mode,
             "host_controlled": not self.demo_mode,
             "game_type": self.game_type,
+            "script": ALL_BOTC_TYPES.get(self.game_type),
+            "theme": game_type_theme(self.game_type),
             "config": dict(self.config),
+            "board": self._current_lobby_board(),
             "in_game": self.engine is not None,
             "leader_id": self.leader_id if self.demo_mode else None,
             "min_players": min_p,
@@ -327,13 +532,14 @@ class GameRoom:
         return payload
 
     def _build_broadcast_snapshot(self) -> dict[str, Any]:
-        """Precompute shared public/room/GM payloads ONCE per broadcast instead of per client."""
         has_host = any(
-            m.get("role") == "host" and m.get("is_local_host")
+            m.get("role") == "host" and m.get("host_authed")
             for m in self.clients.values()
         )
         room_full = self.room_public_payload(include_code=True)
         game_pub = self.engine.public_state() if self.engine else None
+        if game_pub is not None:
+            game_pub["vote_timer"] = self._vote_timer_payload()
         gm_pub = self.engine.gm_state() if (self.engine and has_host) else None
         locked_room: dict[str, Any] = {
             "join_url": self.join_url,
@@ -341,6 +547,8 @@ class GameRoom:
             "requires_code": self.require_room_code,
             "demo_mode": self.demo_mode,
             "game_type": self.game_type,
+            "script": ALL_BOTC_TYPES.get(self.game_type),
+            "theme": game_type_theme(self.game_type),
         }
         if self.demo_mode:
             locked_room["room_code"] = self.room_code
@@ -357,8 +565,13 @@ class GameRoom:
         pid = meta.get("player_id")
         snap = snapshot or self._build_broadcast_snapshot()
 
-        # 1. Host Console (strictly localhost-verified)
-        if role == "host" and meta.get("is_local_host"):
+        # 1. Host Console (localhost auto-authed OR Host PIN verified on domain!)
+        if role == "host":
+            if not meta.get("host_authed"):
+                return {
+                    "type": "host_auth_required",
+                    "join_url": self.join_url,
+                }
             return {
                 "type": "state",
                 "locked": False,
@@ -366,13 +579,19 @@ class GameRoom:
                 "is_leader": True,
                 "my_id": None,
                 "room": snap["room_full"],
+                "host_pin": self.host_pin,
                 "game": snap["game_pub"],
                 "gm": snap["gm_pub"] if snap["gm_pub"] is not None else (self.engine.gm_state() if self.engine else None),
                 "private": None,
             }
 
-        # 2. TV Display (local/LAN only — never proxied through Cloudflare)
-        if role == "tv" and not meta.get("is_proxied"):
+        # 2. TV Display (local auto-authed OR Room Code / Host PIN verified on domain!)
+        if role == "tv":
+            if not meta.get("tv_authed"):
+                return {
+                    "type": "tv_auth_required",
+                    "join_url": self.join_url,
+                }
             return {
                 "type": "state",
                 "locked": False,
@@ -385,7 +604,7 @@ class GameRoom:
                 "private": None,
             }
 
-        # 3. Unauthenticated Player -> LOCKED Login Screen (zero leaks!)
+        # 3. Unauthenticated Player -> LOCKED Login Screen
         if not pid:
             return {
                 "type": "state",
@@ -413,7 +632,17 @@ class GameRoom:
             "private": None,
         }
         if self.engine and pid in self.engine.players:
-            payload["private"] = self.engine.player_state(pid)
+            priv = self.engine.player_state(pid)
+            priv["private_chats"] = self._chats_for_player(pid)
+            priv["can_private_chat"] = (
+                not self.engine.phase.startswith("night")
+                and not (
+                    isinstance(self.engine, JavisEngine)
+                    and self.engine.phase in ("day_nominations", "day_trial")
+                    and pid == self.engine.blackmailed_id
+                )
+            )
+            payload["private"] = priv
         return payload
 
     # ------------------------------------------------------------------
@@ -421,7 +650,7 @@ class GameRoom:
     # ------------------------------------------------------------------
 
     def _has_admin_authority(self, meta: dict[str, Any]) -> bool:
-        if meta.get("role") == "host" and meta.get("is_local_host"):
+        if meta.get("role") == "host" and meta.get("host_authed"):
             return True
         if self.demo_mode and meta.get("player_id") and meta.get("player_id") == self.leader_id:
             return True
@@ -429,7 +658,7 @@ class GameRoom:
 
     def _require_admin(self, meta: dict[str, Any]) -> None:
         if not self._has_admin_authority(meta):
-            raise ValueError("Only the Host computer can do that.")
+            raise ValueError("Only the Host can do that.")
 
     # ------------------------------------------------------------------
     # Message dispatcher
@@ -445,24 +674,40 @@ class GameRoom:
         action = msg.get("type")
         meta = self.clients.setdefault(
             ws,
-            {"role": "player", "player_id": None, "is_local_host": False, "is_proxied": True},
+            {
+                "role": "player",
+                "player_id": None,
+                "is_local_host": False,
+                "is_proxied": True,
+                "host_authed": False,
+                "tv_authed": False,
+            },
         )
 
         try:
             if action == "hello":
                 requested = msg.get("role", "player")
                 if requested == "host":
-                    if not meta.get("is_local_host"):
-                        await self._send(ws, {"type": "error", "message": "Host console is only accessible directly on the host computer."})
-                        return
                     meta["role"] = "host"
                     meta["player_id"] = None
+                    token_ok = bool(
+                        msg.get("host_token")
+                        and secrets.compare_digest(str(msg.get("host_token")), self.host_session_token)
+                    )
+                    meta["host_authed"] = bool(meta.get("is_local_host") or token_ok)
                 elif requested == "tv":
-                    if meta.get("is_proxied"):
-                        await self._send(ws, {"type": "error", "message": "Town Square TV view is only available locally."})
-                        return
                     meta["role"] = "tv"
                     meta["player_id"] = None
+                    token_ok = bool(
+                        msg.get("host_token")
+                        and secrets.compare_digest(str(msg.get("host_token")), self.host_session_token)
+                    )
+                    code = str(msg.get("code", "")).strip().upper()
+                    code_ok = bool(code) and (
+                        secrets.compare_digest(code, self.room_code)
+                        or secrets.compare_digest(code, self.host_pin)
+                    )
+                    meta["tv_authed"] = bool((not meta.get("is_proxied")) or token_ok or code_ok)
                 else:
                     meta["role"] = "player"
                     meta["player_id"] = None
@@ -472,6 +717,31 @@ class GameRoom:
                 await self._send(ws, self.state_for_client(meta))
                 if meta["player_id"]:
                     await self.broadcast()
+                return
+
+            if action == "host_login":
+                meta["role"] = "host"
+                meta["player_id"] = None
+                pin = str(msg.get("pin", "")).strip().upper()
+                if not pin or not secrets.compare_digest(pin, self.host_pin):
+                    raise ValueError("Invalid Host PIN. Check your server terminal!")
+                meta["host_authed"] = True
+                await self._send(ws, {"type": "host_authed", "host_token": self.host_session_token})
+                await self._send(ws, self.state_for_client(meta))
+                return
+
+            if action == "tv_login":
+                meta["role"] = "tv"
+                meta["player_id"] = None
+                code = str(msg.get("code", "")).strip().upper()
+                if not code or not (
+                    secrets.compare_digest(code, self.room_code)
+                    or secrets.compare_digest(code, self.host_pin)
+                ):
+                    raise ValueError("Invalid Room Code or Host PIN.")
+                meta["tv_authed"] = True
+                await self._send(ws, {"type": "tv_authed"})
+                await self._send(ws, self.state_for_client(meta))
                 return
 
             if action == "ping":
@@ -487,7 +757,6 @@ class GameRoom:
                 await self._act_join(ws, meta, msg)
                 return
 
-            # Admin / Host-only actions
             if action in (
                 "set_config",
                 "shuffle_seats",
@@ -505,6 +774,7 @@ class GameRoom:
                 "gm_force_dawn",
                 "gm_close_vote",
                 "gm_close_trial",
+                "gm_extend_vote_timer",
                 "gm_end_day",
                 "gm_skip_day",
                 "gm_kill",
@@ -512,25 +782,45 @@ class GameRoom:
                 "gm_announce",
                 "gm_whisper",
                 "gm_end_game",
+                "gm_live_toggle_wake",
+                "gm_live_queue_death",
+                "gm_live_start_day",
+                "gm_live_start_night",
+                "gm_live_start_vote",
+                "gm_live_toggle_vote",
+                "gm_live_finish_vote",
+                "gm_live_cancel_vote",
+                "gm_live_set_block",
+                "gm_live_execute",
+                "gm_live_toggle_ghost_vote",
+                "gm_live_toggle_token",
+                "gm_live_change_role",
+                "gm_live_log_event",
+                "gm_live_delete_log",
+                "gm_live_send_grimoire",
+                "gm_live_send_evil_info",
             ):
                 self._require_admin(meta)
                 self._dispatch_admin_action(action, msg)
+                self._sync_vote_timer()
                 self._save()
                 await self.broadcast()
                 return
 
-            # Regular Player actions
             pid = meta.get("player_id")
             if not pid:
                 raise ValueError("Please log in with the 4-letter room code first.")
 
             if action == "leave":
                 self._act_leave(ws, meta, pid)
+            elif action == "private_chat":
+                self._send_private_chat(pid, str(msg.get("target_id", "")), str(msg.get("text", "")))
             else:
                 self._dispatch_player_game_action(meta, pid, action, msg)
                 if self.demo_mode and self.engine is not None:
                     run_bot_turns(self.engine, self.bot_ids(), self.rng)
 
+            self._sync_vote_timer()
             self._save()
             await self.broadcast()
         except ValueError as exc:
@@ -557,7 +847,7 @@ class GameRoom:
         if len(name) > 20:
             name = name[:20]
 
-        max_p = BOTC_MAX if self.game_type == "botc" else JAVIS_MAX
+        max_p = BOTC_MAX if self.game_type in ALL_BOTC_TYPES else JAVIS_MAX
         if len(self.lobby_players) >= max_p:
             raise ValueError(f"Lobby is full (max {max_p} players).")
 
@@ -593,11 +883,17 @@ class GameRoom:
 
     def _dispatch_admin_action(self, action: str, msg: dict[str, Any]) -> None:
         if action == "set_config":
+            if "vote_timer_seconds" in msg:
+                vt = int(msg["vote_timer_seconds"])
+                self.config["vote_timer_seconds"] = max(0, min(600, vt))
+                # Allow updating vote timer even mid-game (applies to next vote)
+                if len(msg) == 2 and "type" in msg:
+                    return
             if self.engine is not None:
-                raise ValueError("Cannot change settings after game has started.")
+                raise ValueError("Cannot change game mode settings after game has started.")
             if "game_type" in msg:
                 gt = msg["game_type"]
-                if gt not in ("botc", "javis"):
+                if gt not in ALL_GAME_TYPES:
                     raise ValueError("Unknown game type.")
                 self.game_type = gt
             if "small_game_evil_info" in msg:
@@ -649,7 +945,9 @@ class GameRoom:
             self.room_code = _gen_room_code()
 
         elif action == "reset_room":
+            self._cancel_vote_timer()
             self.engine = None
+            self.private_chats = {}
             self.lobby_players = []
             self.leader_id = None
             self.room_code = _gen_room_code()
@@ -660,12 +958,21 @@ class GameRoom:
         elif action == "start_game":
             if self.engine is not None:
                 raise ValueError("Game already running.")
+            self.private_chats = {}
             players = [(p["id"], p["name"]) for p in self.lobby_players]
-            if self.game_type == "botc":
+            if self.game_type in BOTC_AUTO_TYPES:
                 self.engine = BotcEngine(
                     players,
+                    script=BOTC_AUTO_TYPES[self.game_type],
                     small_game_evil_info=bool(self.config.get("small_game_evil_info", False)),
                     misregister_prob=float(self.config.get("misregister_prob", 0.5)),
+                    rng=self.rng,
+                )
+            elif self.game_type in BOTC_LIVE_TYPES:
+                self.engine = BotcLiveEngine(
+                    players,
+                    script=BOTC_LIVE_TYPES[self.game_type],
+                    small_game_evil_info=bool(self.config.get("small_game_evil_info", False)),
                     rng=self.rng,
                 )
             else:
@@ -676,14 +983,17 @@ class GameRoom:
         elif action == "play_again":
             if self.engine is None or self.engine.phase != "game_over":
                 raise ValueError("Game is not finished yet.")
+            self._cancel_vote_timer()
+            self.private_chats = {}
             self.engine = None
 
         elif action == "abort_game":
             if self.engine is None:
                 raise ValueError("No running game.")
+            self._cancel_vote_timer()
+            self.private_chats = {}
             self.engine = None
 
-        # ---- In-game GM Total Control Overrides ----
         elif action == "gm_force_resolve_night":
             if self.engine is None:
                 raise ValueError("No running game.")
@@ -714,6 +1024,9 @@ class GameRoom:
             self.engine.close_trial()
             if self.bot_ids():
                 run_bot_turns(self.engine, self.bot_ids(), self.rng)
+
+        elif action == "gm_extend_vote_timer":
+            self._extend_vote_timer(int(msg.get("seconds", 15)))
 
         elif action == "gm_end_day":
             if not isinstance(self.engine, BotcEngine):
@@ -756,13 +1069,75 @@ class GameRoom:
                 raise ValueError("No running game.")
             self.engine.gm_end_game(str(msg.get("winner", "")), msg.get("reason"))
 
+        elif action.startswith("gm_live_"):
+            if not isinstance(self.engine, BotcLiveEngine):
+                raise ValueError("This control is only available in Live Storyteller mode.")
+            if action == "gm_live_toggle_wake":
+                self.engine.gm_toggle_wake_step(str(msg.get("step_id", "")))
+            elif action == "gm_live_queue_death":
+                self.engine.gm_queue_night_death(str(msg.get("target_id", "")))
+            elif action == "gm_live_start_day":
+                self.engine.gm_start_day()
+            elif action == "gm_live_start_night":
+                self.engine.gm_start_night(execute_block=bool(msg.get("execute_block", False)))
+            elif action == "gm_live_start_vote":
+                nominee_id = str(msg.get("nominee_id", ""))
+                nominator_id = msg.get("nominator_id")
+                self.engine.gm_start_manual_vote(nominee_id, str(nominator_id) if nominator_id else None)
+            elif action == "gm_live_toggle_vote":
+                self.engine.gm_toggle_manual_vote(str(msg.get("target_id", "")))
+            elif action == "gm_live_finish_vote":
+                raw_override = msg.get("override_votes")
+                override = int(raw_override) if raw_override not in (None, "") else None
+                self.engine.gm_finish_manual_vote(override_votes=override)
+            elif action == "gm_live_cancel_vote":
+                self.engine.gm_cancel_manual_vote()
+            elif action == "gm_live_set_block":
+                tid = msg.get("target_id")
+                self.engine.gm_set_block(str(tid) if tid else None, int(msg.get("votes", 0) or 0))
+            elif action == "gm_live_execute":
+                self.engine.gm_execute(str(msg.get("target_id", "")))
+            elif action == "gm_live_toggle_ghost_vote":
+                self.engine.gm_toggle_ghost_vote(str(msg.get("target_id", "")))
+            elif action == "gm_live_toggle_token":
+                self.engine.gm_toggle_token(str(msg.get("target_id", "")), str(msg.get("token", "")))
+            elif action == "gm_live_change_role":
+                self.engine.gm_change_role(
+                    str(msg.get("target_id", "")),
+                    str(msg.get("role", "")),
+                    notify_player=bool(msg.get("notify_player", True)),
+                )
+            elif action == "gm_live_log_event":
+                self.engine.gm_log_event(
+                    str(msg.get("text", "")),
+                    kind=str(msg.get("kind", "note")),
+                    public=bool(msg.get("public", False)),
+                    actor_id=msg.get("actor_id") or None,
+                    target_id=msg.get("target_id") or None,
+                    tag=msg.get("tag") or None,
+                )
+            elif action == "gm_live_delete_log":
+                self.engine.gm_delete_log(int(msg.get("log_id", 0)))
+            elif action == "gm_live_send_grimoire":
+                self.engine.gm_send_grimoire(str(msg.get("target_id", "")))
+            elif action == "gm_live_send_evil_info":
+                self.engine.gm_send_evil_info()
+
     def _dispatch_player_game_action(self, meta: dict[str, Any], pid: str, action: str | None, msg: dict[str, Any]) -> None:
         if self.engine is None:
             raise ValueError("No game is currently running.")
 
+        if isinstance(self.engine, BotcLiveEngine):
+            raise ValueError("In Live Storyteller mode, night actions and votes are handled in person by the Storyteller.")
+
         if isinstance(self.engine, BotcEngine):
             if action == "night_action":
-                self.engine.submit_night_action(pid, msg.get("targets"))
+                self.engine.submit_night_action(
+                    pid,
+                    msg.get("targets"),
+                    role=msg.get("role"),
+                    skip=bool(msg.get("skip", False)),
+                )
             elif action == "ready_dawn":
                 force = bool(msg.get("force", False))
                 if force:
@@ -778,6 +1153,29 @@ class GameRoom:
                 self.engine.close_vote()
             elif action == "claim_slayer":
                 self.engine.claim_slayer(pid, str(msg.get("target_id", "")))
+            elif action == "claim_gossip":
+                self.engine.claim_gossip(
+                    pid,
+                    str(msg.get("statement_type", "")),
+                    str(msg.get("target_id", "")),
+                    msg.get("role_guess"),
+                )
+            elif action == "use_moonchild":
+                self.engine.use_moonchild(pid, str(msg.get("target_id", "")))
+            elif action == "use_savant":
+                self.engine.use_savant(pid)
+            elif action == "use_artist":
+                self.engine.use_artist(
+                    pid,
+                    str(msg.get("question_type", "")),
+                    msg.get("target_a"),
+                    msg.get("target_b"),
+                    msg.get("role_guess"),
+                )
+            elif action == "use_juggler":
+                self.engine.use_juggler(pid, dict(msg.get("guesses") or {}))
+            elif action == "use_klutz":
+                self.engine.use_klutz(pid, str(msg.get("target_id", "")))
             elif action == "end_day_ready":
                 force = bool(msg.get("force", False))
                 if force:
@@ -826,7 +1224,6 @@ class GameRoom:
         items = list(self.clients.items())
         if not items:
             return
-        # Compute shared room/game/GM state ONCE for all clients, then fan out concurrently!
         snapshot = self._build_broadcast_snapshot()
         frames = [(ws, _dumps(self.state_for_client(meta, snapshot=snapshot))) for ws, meta in items]
         results = await asyncio.gather(*(ws.send(frame) for ws, frame in frames), return_exceptions=True)
@@ -842,6 +1239,8 @@ class GameRoom:
             "player_id": None,
             "is_local_host": is_direct_localhost(remote, headers),
             "is_proxied": _has_proxy_headers(headers),
+            "host_authed": False,
+            "tv_authed": False,
         }
         try:
             async for raw in ws:
@@ -856,7 +1255,7 @@ class GameRoom:
                 await self.broadcast()
 
     # ------------------------------------------------------------------
-    # HTTP GET Router (served on the same port as WebSockets!)
+    # HTTP GET Router
     # ------------------------------------------------------------------
 
     def handle_http_get(
@@ -871,29 +1270,18 @@ class GameRoom:
             return None
 
         local_host = is_direct_localhost(remote_address, headers)
-        proxied = _has_proxy_headers(headers)
         accept_enc = str(headers.get("accept-encoding", "")) if headers else ""
         wants_gzip = "gzip" in accept_enc.lower()
 
         if path == "/" or path == "/index.html":
             return self._serve_static_file("index.html", wants_gzip=wants_gzip)
 
+        # /host and /tv now work on BOTH localhost AND the domain (play.jarvisgamesuite.dk/host)!
+        # Security is enforced via Host PIN / Room Code on the WebSocket connection.
         if path == "/host" or path == "/host.html":
-            if not local_host:
-                return (
-                    http.HTTPStatus.FORBIDDEN,
-                    [("Content-Type", "text/plain; charset=utf-8")],
-                    b"403 Forbidden: Host Gamemaster Console is only accessible directly on the host computer.",
-                )
             return self._serve_static_file("host.html", wants_gzip=wants_gzip)
 
         if path == "/tv" or path == "/tv.html":
-            if proxied:
-                return (
-                    http.HTTPStatus.FORBIDDEN,
-                    [("Content-Type", "text/plain; charset=utf-8")],
-                    b"403 Forbidden: Town Square TV display is only accessible locally.",
-                )
             return self._serve_static_file("tv.html", wants_gzip=wants_gzip)
 
         if path == "/qr.png":

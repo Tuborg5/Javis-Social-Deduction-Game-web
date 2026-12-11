@@ -4,11 +4,37 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Jarvis Game Suite — Town Square</title>
-  <script src="/static/theme.js?v=3"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <script src="/static/theme.js?v=6"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
-  <div class="tv-shell">
+  <div id="tvToast" class="toast hidden"></div>
+
+  <!-- TV CODE LOGIN (shown only when accessing /tv over public domain without saved auth) -->
+  <div id="tvLoginView" class="app-shell hidden" style="padding-top:40px;">
+    <div class="card stack">
+      <div class="hero-login">
+        <div class="hero-badge">📺</div>
+        <h1>Town Square Display</h1>
+        <p class="muted" style="margin:0;">
+          Enter the <strong>4-letter Room Code</strong> or <strong>Host PIN</strong> to display the public table on this screen.
+        </p>
+      </div>
+      <input
+        id="tvCodeInput"
+        class="code-input"
+        type="text"
+        maxlength="16"
+        placeholder="ABCD"
+        autocomplete="off"
+        autocapitalize="characters"
+        spellcheck="false"
+      />
+      <button id="tvCodeBtn" class="btn-primary btn-full">Open Town Square</button>
+    </div>
+  </div>
+
+  <div id="tvMainShell" class="tv-shell hidden">
     <!-- Header -->
     <div class="tv-header">
       <div>
@@ -50,6 +76,7 @@
           <span class="badge badge-gold">✋ Hand Up</span>
           <span class="badge badge-evil">⚖️ On Block / Trial</span>
         </div>
+        <div id="tvBoardWrap" class="hidden" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border-subtle);"></div>
       </div>
 
       <!-- Right: Dynamic Side Panel (Lobby QR / Live Vote / Announcements / Reveal) -->
@@ -82,13 +109,13 @@
 
         <!-- Post-Game Reveal Notes -->
         <div id="tvRevealCard" class="card hidden">
-          <div class="card-title">Game Summary &amp; Autonomous GM Notes</div>
+          <div class="card-title">Game Summary &amp; Storyteller Log</div>
           <div id="tvRevealDetails" class="stack"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/static/tv.js?v=3"></script>
+  <script src="/static/tv.js?v=6"></script>
 </body>
 </html>

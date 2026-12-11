@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Jarvis Game Suite — Player</title>
-  <script src="/static/theme.js?v=3"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <script src="/static/theme.js?v=6"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div id="toast" class="toast hidden"></div>
@@ -90,29 +90,49 @@
         </div>
 
         <div id="lobbyGameDisplay" class="alert-banner alert-blue" style="margin:0;"></div>
+        <div id="lobbyBoardBox" class="hidden"></div>
 
         <!-- Demo-only leader configuration -->
         <div id="leaderConfigPanel" class="stack hidden">
-          <div class="seg-control">
-            <button id="pickBotcBtn" class="seg-btn">
-              <span>Blood on the Clocktower</span>
-              <span class="small muted">Trouble Brewing (5–15p)</span>
+          <div class="mode-grid">
+            <button id="pickTbBtn" class="mode-card mode-tb">
+              <span style="font-weight:900;">🕰️ Trouble Brewing</span>
+              <span class="small muted">Classic BotC (5–15p)</span>
             </button>
-            <button id="pickJavisBtn" class="seg-btn">
-              <span>Town of Javis</span>
+            <button id="pickBmrBtn" class="mode-card mode-bmr">
+              <span style="font-weight:900;">🌒 Bad Moon Rising</span>
+              <span class="small muted">Survival BotC (5–15p)</span>
+            </button>
+            <button id="pickSnvBtn" class="mode-card mode-snv">
+              <span style="font-weight:900;">🔮 Sects &amp; Violets</span>
+              <span class="small muted">Madness BotC (5–15p)</span>
+            </button>
+            <button id="pickJavisBtn" class="mode-card mode-javis">
+              <span style="font-weight:900;">🕵️ Town of Javis</span>
               <span class="small muted">25 Roles Mafia (6–15p)</span>
+            </button>
+          </div>
+
+          <div id="botcStyleBox" class="seg-control">
+            <button id="styleAutoBtn" class="seg-btn">
+              <span>🤖 Autonomous GM</span>
+              <span class="small muted">Phone Night &amp; Votes</span>
+            </button>
+            <button id="styleLiveBtn" class="seg-btn">
+              <span>📖 Live Storyteller</span>
+              <span class="small muted">IRL GM &amp; Manual Vote</span>
             </button>
           </div>
 
           <div id="botcOptionsBox" class="card card-elev" style="margin:0; padding:12px;">
             <div class="small" style="font-weight:800; color:var(--gold); margin-bottom:8px;">
-              Smart Storyteller Options (BotC)
+              Storyteller Options (BotC)
             </div>
             <label class="row small" style="margin-bottom:8px; cursor:pointer;">
               <input type="checkbox" id="optSmallEvil" style="width:auto;" />
               <span>Give Evil team info &amp; bluffs in 5–6 player games</span>
             </label>
-            <div class="row small" style="justify-content:space-between;">
+            <div id="optMisregRow" class="row small" style="justify-content:space-between;">
               <span>Recluse / Spy misregistration:</span>
               <select id="optMisreg" style="width:auto; padding:6px 10px; font-size:0.85rem;">
                 <option value="0.0">Never (0%)</option>
@@ -193,6 +213,14 @@
 
       <!-- TAB 2: TABLE -->
       <div id="tabTable" class="hidden">
+        <div id="gameBoardCard" class="card hidden">
+          <div class="card-title">
+            <span>Game Board — Role Counts</span>
+            <span class="badge badge-gold" id="gameBoardPlayersBadge"></span>
+          </div>
+          <div id="gameBoardGrid" class="board-grid"></div>
+          <div id="gameBoardNote" class="small muted" style="margin-top:8px;"></div>
+        </div>
         <div class="card">
           <div class="card-title">
             <span>Players Around the Table</span>
@@ -209,7 +237,33 @@
         </div>
       </div>
 
-      <!-- TAB 3: JOURNAL & NOTES -->
+      <!-- TAB 3: PRIVATE PLAYER CHAT (WHISPERS) -->
+      <div id="tabChat" class="hidden">
+        <div class="card stack">
+          <div class="card-title">
+            <span>Private Whispers</span>
+            <span class="badge badge-blue" id="chatStatusBadge">Day Only</span>
+          </div>
+          <p class="muted small" style="margin:0;">
+            Pick a player to talk privately 1-on-1. Only you and that player can see the thread.
+          </p>
+          <div id="dmPartnerList" class="dm-partner-grid"></div>
+        </div>
+
+        <div id="dmThreadCard" class="card stack hidden">
+          <div class="card-title">
+            <span id="dmThreadTitle">Chat</span>
+            <button id="dmCloseThreadBtn" class="btn-xs">✕ Back</button>
+          </div>
+          <div id="dmThreadBox" class="dm-thread"></div>
+          <div class="row">
+            <input id="dmInput" type="text" maxlength="300" placeholder="Write a private whisper..." />
+            <button id="dmSendBtn" class="btn-primary">Send</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: JOURNAL & NOTES -->
       <div id="tabJournal" class="hidden">
         <div class="card">
           <div class="card-title">Private Game Master Log</div>
@@ -263,7 +317,7 @@
       </div>
 
       <div id="storytellerNotesCard" class="card hidden">
-        <div class="card-title">Autonomous GM Decisions Log</div>
+        <div class="card-title">Storyteller Log &amp; GM Decisions</div>
         <div id="storytellerNotesList" class="log-list"></div>
       </div>
     </div>
@@ -274,17 +328,21 @@
     <div class="bottom-nav-inner">
       <button class="nav-tab active" data-tab="action">⚡ Action</button>
       <button class="nav-tab" data-tab="table">🪑 Table</button>
+      <button class="nav-tab" data-tab="chat">
+        💬 Chat
+        <span id="chatDot" class="tab-dot hidden"></span>
+      </button>
       <button class="nav-tab" data-tab="journal">
         📖 Journal
         <span id="journalDot" class="tab-dot hidden"></span>
       </button>
       <button class="nav-tab hidden" id="mafiaNavTab" data-tab="mafia">
-        💬 Mafia
+        🗡️ Mafia
         <span id="mafiaDot" class="tab-dot hidden"></span>
       </button>
     </div>
   </nav>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

@@ -1,8 +1,9 @@
-/* Shared Dark / White (Light) Mode Controller — runs in <head> for zero FOUC */
+/* Shared Dark / White (Light) Mode + Per-Gamemode Visual Theme Controller */
 (() => {
   "use strict";
 
   const STORAGE_KEY = "agm_theme";
+  const VALID_GAME_THEMES = new Set(["tb", "bmr", "snv", "javis"]);
   const listeners = new Set();
 
   function detectInitial() {
@@ -19,7 +20,15 @@
   }
 
   let current = detectInitial();
+  let currentGameTheme = "tb";
   document.documentElement.dataset.theme = current;
+  document.documentElement.dataset.gameTheme = currentGameTheme;
+
+  function notify() {
+    listeners.forEach((fn) => {
+      try { fn(current, currentGameTheme); } catch {}
+    });
+  }
 
   function apply(theme, persist = true) {
     current = theme === "light" ? "light" : "dark";
@@ -28,9 +37,15 @@
       try { localStorage.setItem(STORAGE_KEY, current); } catch {}
     }
     updateButtons();
-    listeners.forEach((fn) => {
-      try { fn(current); } catch {}
-    });
+    notify();
+  }
+
+  function setGameTheme(gameTheme) {
+    const next = VALID_GAME_THEMES.has(gameTheme) ? gameTheme : "tb";
+    if (next === currentGameTheme) return;
+    currentGameTheme = next;
+    document.documentElement.dataset.gameTheme = currentGameTheme;
+    notify();
   }
 
   function updateButtons() {
@@ -66,7 +81,9 @@
 
   window.AGMTheme = {
     get: () => current,
+    getGameTheme: () => currentGameTheme,
     set: (t) => apply(t, true),
+    setGameTheme,
     toggle: () => apply(current === "light" ? "dark" : "light", true),
     onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
   };

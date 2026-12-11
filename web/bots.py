@@ -12,6 +12,7 @@ from typing import Any
 
 from TownOfJavis2 import team_of
 from web.botc_engine import BotcEngine, is_evil_role
+from web.botc_live_engine import BotcLiveEngine
 from web.javis_engine import JavisEngine
 
 BOT_NAMES = [
@@ -43,7 +44,7 @@ def next_bot_name(existing_names: set[str]) -> str:
     return f"Bot #{i}"
 
 
-def run_bot_turns(engine: BotcEngine | JavisEngine, bot_ids: set[str], rng: random.Random | None = None) -> bool:
+def run_bot_turns(engine: BotcEngine | BotcLiveEngine | JavisEngine, bot_ids: set[str], rng: random.Random | None = None) -> bool:
     """
     Advance any automatic bot decisions for the current phase.
     Returns True if any bot performed an action.
@@ -77,34 +78,40 @@ def _step_botc_bots(eng: BotcEngine, bot_ids: set[str], rng: random.Random) -> b
     changed = False
 
     if eng.phase == "night_actions":
-        for pid in list(eng.alive):
+        for pid in list(eng._required_night_submitters()):
             if pid not in bot_ids or pid in eng.night_submissions:
                 continue
             prompt = eng._night_prompt_for(pid)
             if prompt["type"] == "decoy":
-                eng.submit_night_action(pid, [])
+                eng.submit_night_action(pid, [], skip=True)
             else:
-                picks = prompt["picks"]
-                allowed = list(prompt["allowed"])
+                picks = int(prompt.get("picks", 0))
+                allowed = list(prompt.get("allowed", []))
+                role_choices = prompt.get("role_choices")
                 shown = eng.shown_role(pid)
-                # Slightly smarter picks for evil roles so games feel authentic
-                if shown == "Imp":
-                    good_alive = [p for p in allowed if p in eng.alive and not is_evil_role(eng.roles[p])]
-                    pool = good_alive or [p for p in allowed if p in eng.alive and p != pid] or allowed
-                    chosen = [rng.choice(pool)]
-                elif shown == "Poisoner":
-                    good_alive = [p for p in allowed if p in eng.alive and not is_evil_role(eng.roles[p])]
-                    pool = good_alive or allowed
-                    chosen = [rng.choice(pool)]
-                elif shown in ("Monk", "Butler"):
-                    alive_allowed = [p for p in allowed if p in eng.alive]
-                    pool = alive_allowed or allowed
-                    chosen = [rng.choice(pool)]
+
+                # Once-per-game optional roles sometimes skip
+                if prompt.get("allow_skip") and rng.random() < 0.35:
+                    eng.submit_night_action(pid, [], skip=True)
                 else:
-                    alive_allowed = [p for p in allowed if p in eng.alive]
-                    pool = alive_allowed if len(alive_allowed) >= picks else allowed
-                    chosen = rng.sample(pool, picks)
-                eng.submit_night_action(pid, chosen)
+                    chosen: list[str] = []
+                    if picks > 0:
+                        if shown in ("Imp", "Zombuul", "Pukka", "Shabaloth", "Po", "Fang Gu", "Vigormortis", "No Dashii", "Vortox"):
+                            good_alive = [p for p in allowed if p in eng.alive and not is_evil_role(eng.roles[p])]
+                            pool = good_alive if len(good_alive) >= picks else [p for p in allowed if p in eng.alive and p != pid]
+                            if len(pool) < picks:
+                                pool = allowed
+                            chosen = rng.sample(pool, picks)
+                        elif shown in ("Poisoner", "Witch", "Cerenovus", "Assassin", "Godfather"):
+                            good_alive = [p for p in allowed if p in eng.alive and not is_evil_role(eng.roles[p])]
+                            pool = good_alive if len(good_alive) >= picks else allowed
+                            chosen = rng.sample(pool, picks)
+                        else:
+                            alive_allowed = [p for p in allowed if p in eng.alive]
+                            pool = alive_allowed if len(alive_allowed) >= picks else allowed
+                            chosen = rng.sample(pool, picks)
+                    chosen_role = rng.choice(role_choices) if role_choices else None
+                    eng.submit_night_action(pid, chosen, role=chosen_role)
             changed = True
             if eng.phase != "night_actions":
                 break
@@ -287,7 +294,7 @@ def _step_javis_bots(eng: JavisEngine, bot_ids: set[str], rng: random.Random) ->
     return False
 
 
-def trigger_bot_nomination(engine: BotcEngine | JavisEngine, bot_ids: set[str], rng: random.Random | None = None) -> bool:
+def trigger_bot_nomination(engine: BotcEngine | BotcLiveEngine | JavisEngine, bot_ids: set[str], rng: random.Random | None = None) -> bool:
     """Explicit demo action: let an eligible bot nominate a player (or advance a spectator day)."""
     rng = rng or random.Random()
     if isinstance(engine, BotcEngine) and engine.phase == "day_discussion":

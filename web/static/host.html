@@ -4,18 +4,45 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Host Gamemaster Console — Jarvis Game Suite</title>
-  <script src="/static/theme.js?v=3"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <script src="/static/theme.js?v=6"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div id="toast" class="toast hidden"></div>
 
-  <div class="host-shell">
+  <!-- HOST PIN LOGIN SCREEN (shown when accessing /host via play.jarvisgamesuite.dk) -->
+  <div id="hostLoginView" class="app-shell hidden" style="padding-top:40px;">
+    <div class="card stack">
+      <div class="hero-login">
+        <div class="hero-badge">🔐</div>
+        <h1>Host Gamemaster Login</h1>
+        <p class="muted" style="margin:0;">
+          Enter the <strong>Host PIN</strong> shown in your server terminal to manage the game from your domain.
+        </p>
+      </div>
+      <div class="stack" style="gap:6px;">
+        <label for="hostPinInput" class="small muted" style="font-weight:800; letter-spacing:0.06em;">HOST PIN</label>
+        <input
+          id="hostPinInput"
+          class="code-input"
+          type="text"
+          maxlength="16"
+          placeholder="H7K9M2"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+        />
+      </div>
+      <button id="hostPinBtn" class="btn-primary btn-full">Unlock Host Console</button>
+    </div>
+  </div>
+
+  <div id="hostMainShell" class="host-shell hidden">
     <!-- Top Header -->
     <div class="tv-header" style="margin-bottom:18px;">
       <div>
         <div class="small muted" style="text-transform:uppercase; letter-spacing:0.08em; font-weight:800;">
-          Host Gamemaster Console • Localhost Only
+          Host Gamemaster Console • Protected by Host PIN
         </div>
         <h1 class="tv-phase-title" id="hostHeadline">Lobby — Waiting for Players</h1>
         <div class="muted small" id="hostSubline">
@@ -77,27 +104,72 @@
       </div>
 
       <div class="card stack">
-        <div class="card-title">Game Setup &amp; Rules</div>
-        <div class="seg-control">
-          <button id="hostPickBotc" class="seg-btn">
-            <span>🕰️ Blood on the Clocktower</span>
-            <span class="small muted">Trouble Brewing (5–15p)</span>
+        <div class="card-title">Game Edition &amp; Rules</div>
+        <div class="mode-grid">
+          <button id="hostPickTb" class="mode-card mode-tb">
+            <span style="font-weight:900;">🕰️ Trouble Brewing</span>
+            <span class="small muted">Classic BotC (5–15p)</span>
           </button>
-          <button id="hostPickJavis" class="seg-btn">
-            <span>🕵️ Town of Javis</span>
+          <button id="hostPickBmr" class="mode-card mode-bmr">
+            <span style="font-weight:900;">🌒 Bad Moon Rising</span>
+            <span class="small muted">Death &amp; Survival (5–15p)</span>
+          </button>
+          <button id="hostPickSnv" class="mode-card mode-snv">
+            <span style="font-weight:900;">🔮 Sects &amp; Violets</span>
+            <span class="small muted">Madness &amp; Info (5–15p)</span>
+          </button>
+          <button id="hostPickJavis" class="mode-card mode-javis">
+            <span style="font-weight:900;">🕵️ Town of Javis</span>
             <span class="small muted">25 Roles Mafia (6–15p)</span>
           </button>
         </div>
 
-        <div id="hostBotcOpts" class="card card-elev" style="margin:0;">
+        <div id="hostBotcStyleBox" class="stack" style="gap:6px;">
+          <div class="small muted" style="font-weight:800; letter-spacing:0.05em;">STORYTELLER STYLE</div>
+          <div class="seg-control">
+            <button id="hostStyleAuto" class="seg-btn">
+              <span>🤖 Autonomous GM</span>
+              <span class="small muted">Phone Nights &amp; Auto Votes</span>
+            </button>
+            <button id="hostStyleLive" class="seg-btn">
+              <span>📖 Live Storyteller</span>
+              <span class="small muted">Real-World GM &amp; Manual Vote</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="hostLiveIntro" class="alert-banner alert-blue hidden" style="margin:0;">
+          <strong>📖 Live Storyteller Mode:</strong> Phones show secret roles only. You wake players in person with an interactive Night Order checklist, count manual hand-raise votes, manage Grimoire tokens, and log everything!
+        </div>
+
+        <div id="hostVoteTimerCard" class="card card-elev" style="margin:0;">
           <div class="small" style="font-weight:800; color:var(--gold); margin-bottom:8px;">
+            ⏱ Voting Timer
+          </div>
+          <div class="row small" style="justify-content:space-between;">
+            <span>Auto-close votes &amp; trials after:</span>
+            <select id="hostOptVoteTimer" style="width:auto; padding:6px 10px; font-size:0.85rem;">
+              <option value="0">Off (manual close)</option>
+              <option value="30">30 seconds</option>
+              <option value="45" selected>45 seconds</option>
+              <option value="60">60 seconds</option>
+              <option value="90">90 seconds</option>
+              <option value="120">2 minutes</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="hostLobbyBoard" class="hidden"></div>
+
+        <div id="hostBotcOpts" class="card card-elev" style="margin:0;">
+          <div class="small" style="font-weight:800; color:var(--gold); margin-bottom:8px;" id="hostBotcOptsTitle">
             Autonomous Storyteller Options (BotC)
           </div>
           <label class="row small" style="margin-bottom:8px; cursor:pointer;">
             <input type="checkbox" id="hostOptSmallEvil" style="width:auto;" />
             <span>Give Evil team info &amp; bluffs in 5–6 player games</span>
           </label>
-          <div class="row small" style="justify-content:space-between;">
+          <div id="hostMisregRow" class="row small" style="justify-content:space-between;">
             <span>Recluse / Spy misregistration:</span>
             <select id="hostOptMisreg" style="width:auto; padding:6px 10px; font-size:0.85rem;">
               <option value="0.0">Never (0%)</option>
@@ -126,8 +198,33 @@
             <span>Gamemaster Phase Controls</span>
             <span class="badge badge-gold" id="hostPhaseBadge">---</span>
           </div>
+          <div id="hostVoteTimerBox" class="hidden"></div>
           <div id="hostPhaseStatus" class="alert-banner alert-gold" style="margin:0;"></div>
           <div id="hostPhaseButtons" class="row-wrap"></div>
+        </div>
+
+        <div id="hostLiveNightCard" class="card stack hidden">
+          <div class="card-title">
+            <span id="hostLiveNightTitle">🌙 Night Wake Order (In Person)</span>
+            <span class="badge badge-purple" id="hostLiveNightProgress">0 / 0</span>
+          </div>
+          <div id="hostLiveNightList" class="stack" style="gap:8px;"></div>
+        </div>
+
+        <div id="hostLiveVoteCard" class="card stack hidden">
+          <div class="card-title">
+            <span id="hostLiveVoteTitle">⚖️ Manual Nomination &amp; Vote</span>
+            <span class="badge badge-gold" id="hostLiveVoteBadge"></span>
+          </div>
+          <div id="hostLiveVoteBody" class="stack"></div>
+        </div>
+
+        <div id="hostGameBoardCard" class="card hidden">
+          <div class="card-title">
+            <span>Game Board — Role Counts</span>
+            <span class="badge badge-gold" id="hostGameBoardBadge"></span>
+          </div>
+          <div id="hostGameBoardBox"></div>
         </div>
 
         <div class="card stack">
@@ -143,8 +240,55 @@
         </div>
       </div>
 
-      <!-- Right: Broadcast, Whisper, Feed, Override -->
+      <!-- Right: Storyteller Logger, Broadcast, Whisper, Feed, Override -->
       <div class="stack">
+        <div id="hostLiveLoggerCard" class="card stack hidden">
+          <div class="card-title">
+            <span>📝 Storyteller Event Logger</span>
+            <span class="badge badge-purple">Live GM</span>
+          </div>
+          <div id="hostLogPresets" class="row-wrap" style="gap:6px;">
+            <button class="btn-xs" data-log-preset="Poisoned|ability">☠ Poisoned</button>
+            <button class="btn-xs" data-log-preset="Monk Protected|ability">🛡 Protected</button>
+            <button class="btn-xs" data-log-preset="Imp Attack|ability">🗡 Imp Attack</button>
+            <button class="btn-xs" data-log-preset="Info Given|note">🔍 Info Given</button>
+            <button class="btn-xs" data-log-preset="Virgin|ability">⚡ Virgin</button>
+            <button class="btn-xs" data-log-preset="Slayer|ability">🏹 Slayer</button>
+            <button class="btn-xs" data-log-preset="Mayor Bounce|ability">👑 Mayor Bounce</button>
+            <button class="btn-xs" data-log-preset="Star-Pass|role">⭐ Star-Pass</button>
+          </div>
+          <div class="row" style="gap:6px;">
+            <select id="liveLogActor" title="Acting player (optional)"></select>
+            <select id="liveLogTarget" title="Target player (optional)"></select>
+          </div>
+          <div class="row" style="gap:6px;">
+            <select id="liveLogKind" style="width:auto;">
+              <option value="note">Secret Note</option>
+              <option value="ability">Night / Ability</option>
+              <option value="vote">Vote / Day</option>
+              <option value="death">Death</option>
+              <option value="role">Role Change</option>
+            </select>
+            <input id="liveLogTag" type="text" maxlength="32" placeholder="Tag (optional, e.g. Poisoned)" style="padding:8px 10px; font-size:0.86rem;" />
+          </div>
+          <div class="row">
+            <input id="liveLogInput" type="text" maxlength="400" placeholder="Log what happened (e.g. Washerwoman shown #2/#5 as Monk)..." />
+            <button id="liveLogSubmitBtn" class="btn-primary">Log</button>
+          </div>
+          <label class="row small" style="cursor:pointer;">
+            <input type="checkbox" id="liveLogPublic" style="width:auto;" />
+            <span>Also post to public Town Square feed (otherwise secret until Game Over)</span>
+          </label>
+        </div>
+
+        <div id="hostLiveLogCard" class="card stack hidden">
+          <div class="card-title">
+            <span>📖 Storyteller Game Log</span>
+            <span class="badge badge-gold" id="hostLiveLogCount">0 entries</span>
+          </div>
+          <div id="hostLiveLogList" class="log-list" style="max-height:280px;"></div>
+        </div>
+
         <div class="card stack">
           <div class="card-title">📢 Broadcast Announcement to All Players</div>
           <div class="row">
@@ -180,6 +324,6 @@
     </div>
   </div>
 
-  <script src="/static/host.js?v=3"></script>
+  <script src="/static/host.js?v=6"></script>
 </body>
 </html>

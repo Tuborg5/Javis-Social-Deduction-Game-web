@@ -56,21 +56,23 @@ def test_http_routes_qr_host_security_and_cloudflare_isolation(tmp_path):
             assert status == 200
             assert b"ROOM CODE" in body
 
-            # /host works on direct localhost, BLOCKED (403) through Cloudflare!
+            # /host works on BOTH localhost AND domain (CF headers) — protected by Host PIN over WS!
             status, _, body = await _http_get(f"{base}/host")
             assert status == 200
-            assert b"Host Gamemaster Console" in body
+            assert b"Host Gamemaster" in body
 
-            status, _, _ = await _http_get(f"{base}/host", headers=cf_headers)
-            assert status == 403
+            status, _, body = await _http_get(f"{base}/host", headers=cf_headers)
+            assert status == 200
+            assert b"hostPinInput" in body
 
-            # /tv works on direct localhost, BLOCKED (403) through Cloudflare!
+            # /tv works on BOTH localhost AND domain (protected by Room Code/PIN over WS!)
             status, _, body = await _http_get(f"{base}/tv")
             assert status == 200
             assert b"Town Square" in body
 
-            status, _, _ = await _http_get(f"{base}/tv", headers=cf_headers)
-            assert status == 403
+            status, _, body = await _http_get(f"{base}/tv", headers=cf_headers)
+            assert status == 200
+            assert b"tvCodeInput" in body
 
             # /api/info includes room_code ONLY on localhost, NEVER via Cloudflare!
             status, _, body = await _http_get(f"{base}/api/info")
@@ -133,14 +135,27 @@ def test_room_code_gate_host_total_control_and_botc_round(tmp_path):
         clients = []
         tokens = {}
         try:
-            # 1. Proxied Cloudflare client CANNOT connect as host!
+            # 1. Proxied Cloudflare client connecting as host MUST authenticate with Host PIN first!
             cf_ws = await websockets.connect(ws_url, extra_headers={"CF-Connecting-IP": "198.51.100.7"})
             clients.append(cf_ws)
             await cf_ws.send(json.dumps({"type": "hello", "role": "host"}))
-            err = await _recv_until(cf_ws, "error")
-            assert "host computer" in err["message"].lower()
+            auth_req = await _recv_until(cf_ws, "host_auth_required")
+            assert "room_code" not in auth_req
 
-            # 2. Direct localhost Host Console connects and sees room code!
+            # Wrong Host PIN rejected!
+            await cf_ws.send(json.dumps({"type": "host_login", "pin": "WRONG0"}))
+            err = await _recv_until(cf_ws, "error")
+            assert "pin" in err["message"].lower()
+
+            # Correct Host PIN unlocks full Host control over the domain!
+            await cf_ws.send(json.dumps({"type": "host_login", "pin": room.host_pin}))
+            authed = await _recv_until(cf_ws, "host_authed")
+            assert authed["host_token"]
+            cf_host_st = await _recv_until_state(cf_ws)
+            assert cf_host_st["is_host"] is True
+            assert cf_host_st["room"]["room_code"] == room.room_code
+
+            # 2. Direct localhost Host Console auto-authenticates!
             host_ws = await websockets.connect(ws_url)
             clients.append(host_ws)
             await host_ws.send(json.dumps({"type": "hello", "role": "host"}))
@@ -218,6 +233,29 @@ def test_room_code_gate_host_total_control_and_botc_round(tmp_path):
 
             await host_ws.send(json.dumps({"type": "gm_force_dawn"}))
             await _recv_until_state(host_ws, lambda m: m["game"]["phase"] == "day_discussion")
+
+            # 8b. Private Player-to-Player Chat (Whispers): p1 -> p2 seen ONLY by p1 & p2 (not p3 or TV!)
+            p2_st = await _recv_until_state(player_wss[1], lambda m: m["game"] and m["game"]["phase"] == "day_discussion")
+            p2_id = p2_st["my_id"]
+            await p1_new.send(json.dumps({"type": "private_chat", "target_id": p2_id, "text": "Psst I am Washerwoman"}))
+            p2_dm = await _recv_until_state(
+                player_wss[1],
+                lambda m: m["private"] and len((m["private"].get("private_chats") or {}).get(p1_id, [])) == 1,
+            )
+            assert p2_dm["private"]["private_chats"][p1_id][0]["text"] == "Psst I am Washerwoman"
+            p3_st = await _recv_until_state(player_wss[2], lambda m: m["game"] and m["game"]["phase"] == "day_discussion")
+            assert p3_st["private"].get("private_chats") == {}
+
+            # 8c. Voting Timer auto-closes vote!
+            await host_ws.send(json.dumps({"type": "set_config", "vote_timer_seconds": 1}))
+            await _recv_until_state(host_ws, lambda m: m["room"]["config"]["vote_timer_seconds"] == 1)
+            await p1_new.send(json.dumps({"type": "nominate", "target_id": p2_id}))
+            vote_st = await _recv_until_state(tv_ws, lambda m: m["game"] and m["game"]["phase"] == "day_vote")
+            assert vote_st["game"]["vote_timer"] is not None
+            assert vote_st["game"]["board"] is not None
+            # Wait for 1s vote timer to auto-close the vote back to day_discussion!
+            closed_st = await _recv_until_state(tv_ws, lambda m: m["game"] and m["game"]["phase"] == "day_discussion", timeout=3.5)
+            assert closed_st["game"]["vote_timer"] is None
 
             await host_ws.send(json.dumps({"type": "gm_announce", "text": "3 minutes to talk!"}))
             tv_ann = await _recv_until_state(tv_ws, lambda m: any("3 minutes to talk!" in l["text"] for l in m["game"]["public_log"]))
@@ -370,6 +408,144 @@ def test_demo_mode_solo_human_vs_populated_bots(game_type):
                 )
                 assert st["game"]["phase"] in ("day_vote", "day_trial", "night_actions", "game_over")
         finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+
+
+def test_botc_live_storyteller_full_round_over_websocket(tmp_path):
+    async def run():
+        state_path = tmp_path / "live_state.json"
+        room = GameRoom(
+            lan_ip="127.0.0.1",
+            port=0,
+            state_file=state_path,
+            rng=random.Random(19),
+        )
+        server = await start_server(room, host="127.0.0.1", port=0)
+        ws_url = f"ws://127.0.0.1:{room.port}/ws"
+
+        clients = []
+        try:
+            host_ws = await websockets.connect(ws_url)
+            clients.append(host_ws)
+            await host_ws.send(json.dumps({"type": "hello", "role": "host"}))
+            hst = await _recv_until_state(host_ws)
+            code = hst["room"]["room_code"]
+
+            tv_ws = await websockets.connect(ws_url)
+            clients.append(tv_ws)
+            await tv_ws.send(json.dumps({"type": "hello", "role": "tv"}))
+            await _recv_until_state(tv_ws)
+
+            # 7 players join
+            p_wss = []
+            pids = []
+            for i in range(1, 8):
+                pws = await websockets.connect(ws_url)
+                clients.append(pws)
+                p_wss.append(pws)
+                await pws.send(json.dumps({"type": "hello", "role": "player"}))
+                await _recv_until_state(pws)
+                await pws.send(json.dumps({"type": "join", "code": code, "name": f"Player{i}"}))
+                j = await _recv_until(pws, "joined")
+                pids.append(j["player_id"])
+
+            # Host selects botc_live (Live Storyteller mode) & starts game
+            await host_ws.send(json.dumps({"type": "set_config", "game_type": "botc_live", "vote_timer_seconds": 5}))
+            await host_ws.send(json.dumps({"type": "start_game"}))
+
+            host_g = await _recv_until_state(host_ws, lambda m: m["game"] is not None)
+            assert host_g["game"]["game_type"] == "botc_live"
+            assert host_g["game"]["phase"] == "night"
+            assert host_g["gm"]["live_gm"] is True
+            assert len(host_g["gm"]["night_order"]) >= 3
+
+            # TV has ZERO spoilers
+            tv_g = await _recv_until_state(tv_ws, lambda m: m["game"] is not None)
+            assert tv_g["gm"] is None
+            assert all("role" not in p for p in tv_g["game"]["players"])
+
+            # Player phone sees live_night (no automated night action submissions!)
+            p0_g = await _recv_until_state(p_wss[0], lambda m: m["game"] is not None and m["private"] is not None)
+            assert p0_g["private"]["action"]["type"] == "live_night"
+            await p_wss[0].send(json.dumps({"type": "night_action", "targets": []}))
+            err = await _recv_until(p_wss[0], "error")
+            assert "live storyteller" in err["message"].lower()
+
+            # Storyteller checks off wake step, places Poisoned token, logs secret & public events, queues night death
+            first_step = host_g["gm"]["night_order"][0]["id"]
+            await host_ws.send(json.dumps({"type": "gm_live_toggle_wake", "step_id": first_step}))
+            await host_ws.send(json.dumps({"type": "gm_live_toggle_token", "target_id": pids[1], "token": "Poisoned"}))
+            await host_ws.send(json.dumps({
+                "type": "gm_live_log_event",
+                "text": "Secretly showed Washerwoman #2/#3 as Monk",
+                "kind": "note",
+                "tag": "Info Given",
+                "public": False,
+            }))
+            await host_ws.send(json.dumps({
+                "type": "gm_live_log_event",
+                "text": "A strange howl echoed in the night!",
+                "kind": "public",
+                "public": True,
+            }))
+            await host_ws.send(json.dumps({"type": "gm_live_queue_death", "target_id": pids[2]}))
+
+            # Verify TV received public log but NOT secret GM log
+            tv_log = await _recv_until_state(
+                tv_ws,
+                lambda m: any("strange howl" in l["text"] for l in m["game"]["public_log"]),
+            )
+            assert not any("Washerwoman" in l["text"] for l in tv_log["game"]["public_log"])
+
+            # Wake Town -> Day 1 (pids[2] dies at dawn!)
+            await host_ws.send(json.dumps({"type": "gm_live_start_day"}))
+            tv_day = await _recv_until_state(tv_ws, lambda m: m["game"]["phase"] == "day")
+            assert tv_day["game"]["day"] == 1
+            assert tv_day["game"]["alive_count"] == 6
+
+            # Open Manual Vote on pids[3] (nominated by pids[0]); NO auto-close vote timer!
+            await host_ws.send(json.dumps({"type": "gm_live_start_vote", "nominee_id": pids[3], "nominator_id": pids[0]}))
+            tv_vote = await _recv_until_state(tv_ws, lambda m: m["game"]["phase"] == "day_vote")
+            assert tv_vote["game"]["vote"]["manual"] is True
+            assert tv_vote["game"]["vote_timer"] is None
+
+            # Storyteller counts 4 hands raised around the circle
+            for voter in (pids[0], pids[1], pids[4], pids[5]):
+                await host_ws.send(json.dumps({"type": "gm_live_toggle_vote", "target_id": voter}))
+            tv_counted = await _recv_until_state(tv_ws, lambda m: m["game"]["vote"] and m["game"]["vote"]["yes_count"] == 4)
+            assert tv_counted["game"]["vote"]["yes_count"] == 4
+
+            # Record manual vote result -> pids[3] goes on the block!
+            await host_ws.send(json.dumps({"type": "gm_live_finish_vote"}))
+            tv_block = await _recv_until_state(tv_ws, lambda m: m["game"]["phase"] == "day" and m["game"]["block_id"] == pids[3])
+            assert tv_block["game"]["block_votes"] == 4
+
+            # Start Night 2 with execute_block=True -> pids[3] executed!
+            await host_ws.send(json.dumps({"type": "gm_live_start_night", "execute_block": True}))
+            tv_n2 = await _recv_until_state(tv_ws, lambda m: m["game"]["phase"] == "night" and m["game"]["night"] == 2)
+            assert tv_n2["game"]["alive_count"] == 5
+
+            # Storyteller changes a player's role & declares Good Win
+            await host_ws.send(json.dumps({"type": "gm_live_change_role", "target_id": pids[0], "role": "Imp"}))
+            await host_ws.send(json.dumps({"type": "gm_end_game", "winner": "Good", "reason": "Demon executed!"}))
+            tv_over = await _recv_until_state(tv_ws, lambda m: m["game"]["phase"] == "game_over")
+            assert tv_over["game"]["winner"] == "Good"
+            assert any("Washerwoman" in line for line in tv_over["game"]["reveal"]["storyteller_notes"])
+
+            # Verify JSON persistence reloads BotcLiveEngine cleanly
+            reloaded = GameRoom(lan_ip="127.0.0.1", port=0, state_file=state_path)
+            assert reloaded.engine is not None
+            assert reloaded.engine.game_type == "botc_live"
+            assert reloaded.engine.phase == "game_over"
+        finally:
+            for c in clients:
+                try:
+                    await c.close()
+                except Exception:
+                    pass
             server.close()
             await server.wait_closed()
 
