@@ -3,21 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Autonomous Game Master — Player</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <title>Jarvis Game Suite — Player</title>
+  <script src="/static/theme.js?v=6"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div id="toast" class="toast hidden"></div>
 
+  <!-- Quick Rules & Role Reference Drawer -->
+  <div id="guideModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Game Guide">
+    <div class="modal-sheet stack">
+      <div class="card-title" style="margin-bottom:4px;">
+        <span id="guideTitle">How to Play</span>
+        <button id="closeGuideBtn" class="btn-sm">✕ Close</button>
+      </div>
+      <div id="guideRules" class="stack" style="gap:6px;"></div>
+      <div>
+        <div class="small muted" style="font-weight:800; letter-spacing:0.06em; margin:8px 0 6px;">ROLE QUICK REFERENCE</div>
+        <input id="guideSearchInput" type="text" placeholder="Filter roles (e.g. Empath, Drunk, Witch)..." style="padding:9px 12px; font-size:0.9rem; margin-bottom:8px;" />
+        <div id="guideRoleList" class="stack" style="gap:6px;"></div>
+      </div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Top bar -->
     <div class="topbar">
-      <div class="brand" id="brandTitle">Autonomous GM</div>
-      <div class="row">
+      <div class="brand-wrap">
+        <span class="brand-icon" id="brandIcon">🕰️</span>
+        <span class="brand" id="brandTitle">Jarvis Game Suite</span>
+      </div>
+      <div class="row" style="gap:6px;">
         <span class="badge badge-gold hidden" id="seatPill"></span>
+        <button id="openGuideBtn" class="btn-xs" title="Quick Rules & Roles">❓ Guide</button>
+        <button class="btn-xs" data-theme-toggle>☀️ Light</button>
         <span class="conn-pill" id="connPill">
           <span class="dot" id="connDot"></span>
-          <span id="connText">Connecting...</span>
+          <span id="connText">Connecting</span>
         </span>
       </div>
     </div>
@@ -25,35 +47,35 @@
     <!-- VIEW 1: LOGIN / JOIN SCREEN -->
     <div id="viewJoin">
       <div class="card stack">
-        <div class="card-title">
-          <span>Join Game</span>
-          <span class="badge badge-gold">Invite Only</span>
+        <div class="hero-login">
+          <div class="hero-badge">🎭</div>
+          <h1>Join the Table</h1>
+          <p class="muted" style="margin:0;">
+            Enter the <strong>4-letter Room Code</strong> shown on the Host's screen and your name to take a seat.
+          </p>
         </div>
-        <p class="muted" style="margin:0;">
-          Enter the <strong>4-letter room code</strong> shown on the Host's screen and your name to take a seat.
-        </p>
 
         <div id="joinCodeGroup" class="stack" style="gap:6px;">
-          <label for="joinCodeInput" class="small muted" style="font-weight:700; letter-spacing:0.06em;">ROOM CODE</label>
+          <label for="joinCodeInput" class="small muted" style="font-weight:800; letter-spacing:0.06em;">1. ROOM CODE</label>
           <input
             id="joinCodeInput"
+            class="code-input"
             type="text"
             maxlength="4"
             placeholder="ABCD"
             autocomplete="off"
             autocapitalize="characters"
             spellcheck="false"
-            style="text-transform:uppercase; letter-spacing:0.35em; font-size:1.5rem; font-weight:900; text-align:center; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
           />
         </div>
 
         <div class="stack" style="gap:6px;">
-          <label for="joinNameInput" class="small muted" style="font-weight:700; letter-spacing:0.06em;">YOUR NAME</label>
+          <label for="joinNameInput" class="small muted" style="font-weight:800; letter-spacing:0.06em;">2. YOUR NAME</label>
           <input id="joinNameInput" type="text" maxlength="20" placeholder="e.g. Alice" autocomplete="off" />
         </div>
 
         <button id="joinBtn" class="btn-primary btn-full">Enter Table</button>
-        <div id="joinBlockedNote" class="alert-banner alert-crimson hidden">
+        <div id="joinBlockedNote" class="alert-banner alert-crimson hidden" style="margin:0;">
           A game is currently in progress. Wait for the Host to open the next round!
         </div>
       </div>
@@ -63,35 +85,54 @@
     <div id="viewLobby" class="hidden">
       <div class="card stack">
         <div class="card-title">
-          <span>Lobby</span>
+          <span>Waiting Room</span>
           <span class="badge badge-gold" id="lobbyCountBadge">0 players</span>
         </div>
 
-        <!-- Game Mode Selection (Leader edits, everyone sees) -->
         <div id="lobbyGameDisplay" class="alert-banner alert-blue" style="margin:0;"></div>
+        <div id="lobbyBoardBox" class="hidden"></div>
 
+        <!-- Demo-only leader configuration -->
         <div id="leaderConfigPanel" class="stack hidden">
-          <div class="seg-control">
-            <button id="pickBotcBtn" class="seg-btn">
-              <span>Blood on the Clocktower</span>
-              <span class="small muted">Trouble Brewing (5–15p)</span>
+          <div class="mode-grid">
+            <button id="pickTbBtn" class="mode-card mode-tb">
+              <span style="font-weight:900;">🕰️ Trouble Brewing</span>
+              <span class="small muted">Classic BotC (5–15p)</span>
             </button>
-            <button id="pickJavisBtn" class="seg-btn">
-              <span>Town of Javis</span>
-              <span class="small muted">Mafia / 25 Roles (6–15p)</span>
+            <button id="pickBmrBtn" class="mode-card mode-bmr">
+              <span style="font-weight:900;">🌒 Bad Moon Rising</span>
+              <span class="small muted">Survival BotC (5–15p)</span>
+            </button>
+            <button id="pickSnvBtn" class="mode-card mode-snv">
+              <span style="font-weight:900;">🔮 Sects &amp; Violets</span>
+              <span class="small muted">Madness BotC (5–15p)</span>
+            </button>
+            <button id="pickJavisBtn" class="mode-card mode-javis">
+              <span style="font-weight:900;">🕵️ Town of Javis</span>
+              <span class="small muted">25 Roles Mafia (6–15p)</span>
             </button>
           </div>
 
-          <!-- BotC Smart Rules options -->
-          <div id="botcOptionsBox" class="card" style="background:var(--bg-elev); margin:0; padding:12px;">
-            <div class="small" style="font-weight:700; color:var(--gold); margin-bottom:8px;">
-              Smart Storyteller Options (BotC)
+          <div id="botcStyleBox" class="seg-control">
+            <button id="styleAutoBtn" class="seg-btn">
+              <span>🤖 Autonomous GM</span>
+              <span class="small muted">Phone Night &amp; Votes</span>
+            </button>
+            <button id="styleLiveBtn" class="seg-btn">
+              <span>📖 Live Storyteller</span>
+              <span class="small muted">IRL GM &amp; Manual Vote</span>
+            </button>
+          </div>
+
+          <div id="botcOptionsBox" class="card card-elev" style="margin:0; padding:12px;">
+            <div class="small" style="font-weight:800; color:var(--gold); margin-bottom:8px;">
+              Storyteller Options (BotC)
             </div>
             <label class="row small" style="margin-bottom:8px; cursor:pointer;">
               <input type="checkbox" id="optSmallEvil" style="width:auto;" />
               <span>Give Evil team info &amp; bluffs in 5–6 player games</span>
             </label>
-            <div class="row small" style="justify-content:space-between;">
+            <div id="optMisregRow" class="row small" style="justify-content:space-between;">
               <span>Recluse / Spy misregistration:</span>
               <select id="optMisreg" style="width:auto; padding:6px 10px; font-size:0.85rem;">
                 <option value="0.0">Never (0%)</option>
@@ -102,10 +143,9 @@
           </div>
         </div>
 
-        <!-- Seat list -->
         <div>
           <div class="row" style="justify-content:space-between; margin-bottom:6px; flex-wrap:wrap;">
-            <span class="small muted">SEATING ORDER (CLOCKWISE)</span>
+            <span class="small muted" style="font-weight:700;">SEATING ORDER (CLOCKWISE)</span>
             <div class="row" style="gap:6px;">
               <button id="addBotBtn" class="btn-sm btn-blue hidden">+ Bot</button>
               <button id="removeBotBtn" class="btn-sm hidden">- Bot</button>
@@ -115,7 +155,6 @@
           <div id="lobbySeatList"></div>
         </div>
 
-        <!-- Lobby actions -->
         <button id="startGameBtn" class="btn-primary btn-full hidden">Start Game</button>
         <div id="waitingStartNote" class="muted small" style="text-align:center;">
           Waiting for the Host to start the game...
@@ -126,36 +165,43 @@
 
     <!-- VIEW 3: IN-GAME SCREEN -->
     <div id="viewGame" class="hidden">
+      <!-- 3-Step Round Progress Bar -->
+      <div class="stepper" aria-label="Round flow">
+        <div class="step-pill" id="stepNight">🌙 1. Night</div>
+        <div class="step-pill" id="stepDay">☀️ 2. Day</div>
+        <div class="step-pill" id="stepVote">⚖️ 3. Vote</div>
+      </div>
+
       <!-- Phase Banner -->
       <div id="phaseBanner" class="phase-banner">
         <div>
-          <div id="phaseTitle" style="font-weight:800; font-size:1.05rem;">Night 1</div>
+          <div id="phaseTitle" style="font-weight:900; font-size:1.06rem;">Night 1</div>
           <div id="phaseSub" class="small muted">Check your prompt below</div>
         </div>
-        <div id="phaseRight" style="text-align:right; min-width:92px;"></div>
+        <div id="phaseRight" style="text-align:right; min-width:96px;"></div>
       </div>
 
       <!-- Blackmailed Banner (Town of Javis) -->
       <div id="blackmailedBanner" class="alert-banner alert-crimson hidden">
-        YOU ARE BLACKMAILED! Do not speak during today's discussion.
+        🤫 YOU ARE BLACKMAILED! Do not speak during today's discussion.
       </div>
 
       <!-- Secret Role Card (with IRL privacy shield) -->
       <div id="roleCard" class="role-card shielded">
         <div class="row" style="justify-content:space-between;">
-          <span class="small muted" style="font-weight:700; letter-spacing:0.04em;">YOUR SECRET ROLE</span>
-          <button id="toggleRoleShieldBtn" class="btn-sm">Tap to Peek</button>
+          <span class="small muted" style="font-weight:800; letter-spacing:0.05em;">YOUR SECRET ROLE</span>
+          <button id="toggleRoleShieldBtn" class="btn-sm">🔒 Tap to Peek</button>
         </div>
         <div class="role-hidden-msg muted small" style="margin-top:6px;">
           Hidden from nearby eyes. Tap <strong>Tap to Peek</strong> when nobody is looking.
         </div>
-        <div class="role-secret" style="margin-top:6px;">
-          <div class="row" style="flex-wrap:wrap;">
+        <div class="role-secret" style="margin-top:8px;">
+          <div class="row-wrap">
             <span id="roleNameText" class="role-name"></span>
             <span id="roleTeamBadge" class="badge"></span>
             <span id="roleCatBadge" class="badge"></span>
           </div>
-          <p id="roleAbilityText" class="small" style="margin:6px 0 0; color:#d8e2ef;"></p>
+          <p id="roleAbilityText" class="small soft" style="margin:6px 0 0;"></p>
           <div id="roleExtraInfo" class="stack" style="margin-top:8px; gap:4px;"></div>
         </div>
       </div>
@@ -167,11 +213,22 @@
 
       <!-- TAB 2: TABLE -->
       <div id="tabTable" class="hidden">
+        <div id="gameBoardCard" class="card hidden">
+          <div class="card-title">
+            <span>Game Board — Role Counts</span>
+            <span class="badge badge-gold" id="gameBoardPlayersBadge"></span>
+          </div>
+          <div id="gameBoardGrid" class="board-grid"></div>
+          <div id="gameBoardNote" class="small muted" style="margin-top:8px;"></div>
+        </div>
         <div class="card">
           <div class="card-title">
             <span>Players Around the Table</span>
-            <span class="badge" id="aliveCountBadge"></span>
+            <span class="badge badge-gold" id="aliveCountBadge"></span>
           </div>
+          <p class="muted small" style="margin:-4px 0 10px;">
+            Seats go clockwise. Your closest living neighbours are highlighted in blue.
+          </p>
           <div id="tableSeatList"></div>
         </div>
         <div class="card">
@@ -180,7 +237,33 @@
         </div>
       </div>
 
-      <!-- TAB 3: JOURNAL & NOTES -->
+      <!-- TAB 3: PRIVATE PLAYER CHAT (WHISPERS) -->
+      <div id="tabChat" class="hidden">
+        <div class="card stack">
+          <div class="card-title">
+            <span>Private Whispers</span>
+            <span class="badge badge-blue" id="chatStatusBadge">Day Only</span>
+          </div>
+          <p class="muted small" style="margin:0;">
+            Pick a player to talk privately 1-on-1. Only you and that player can see the thread.
+          </p>
+          <div id="dmPartnerList" class="dm-partner-grid"></div>
+        </div>
+
+        <div id="dmThreadCard" class="card stack hidden">
+          <div class="card-title">
+            <span id="dmThreadTitle">Chat</span>
+            <button id="dmCloseThreadBtn" class="btn-xs">✕ Back</button>
+          </div>
+          <div id="dmThreadBox" class="dm-thread"></div>
+          <div class="row">
+            <input id="dmInput" type="text" maxlength="300" placeholder="Write a private whisper..." />
+            <button id="dmSendBtn" class="btn-primary">Send</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: JOURNAL & NOTES -->
       <div id="tabJournal" class="hidden">
         <div class="card">
           <div class="card-title">Private Game Master Log</div>
@@ -190,8 +273,8 @@
           <div class="card-title">Personal Notes (Saved on Phone)</div>
           <textarea id="personalNotes" rows="5" placeholder="Track role claims, suspicions, bluffs..."></textarea>
         </div>
-        <div id="leaderAbortBox" class="card hidden" style="border-color:rgba(224,82,82,0.4);">
-          <div class="card-title">Room Leader Controls</div>
+        <div id="leaderAbortBox" class="card hidden" style="border-color:var(--crimson-border);">
+          <div class="card-title">Demo Controls</div>
           <button id="abortGameBtn" class="btn-evil btn-sm btn-full">Abort Game &amp; Return to Lobby</button>
         </div>
       </div>
@@ -217,7 +300,7 @@
       <div class="card stack" style="border-color:var(--gold);">
         <div style="text-align:center;">
           <div class="badge badge-gold" style="margin-bottom:8px;">GAME OVER</div>
-          <div id="winnerHeadline" style="font-size:1.75rem; font-weight:900; color:var(--gold);"></div>
+          <div id="winnerHeadline" style="font-size:1.85rem; font-weight:900; color:var(--gold);"></div>
           <p id="winnerReason" class="muted" style="margin:6px 0 0;"></p>
         </div>
 
@@ -234,7 +317,7 @@
       </div>
 
       <div id="storytellerNotesCard" class="card hidden">
-        <div class="card-title">Autonomous GM Decisions Log</div>
+        <div class="card-title">Storyteller Log &amp; GM Decisions</div>
         <div id="storytellerNotesList" class="log-list"></div>
       </div>
     </div>
@@ -243,13 +326,23 @@
   <!-- Bottom Tab Navigation (In-game only) -->
   <nav id="bottomNav" class="bottom-nav hidden">
     <div class="bottom-nav-inner">
-      <button class="nav-tab active" data-tab="action">Action</button>
-      <button class="nav-tab" data-tab="table">Table</button>
-      <button class="nav-tab" data-tab="journal">Journal</button>
-      <button class="nav-tab hidden" id="mafiaNavTab" data-tab="mafia">Mafia</button>
+      <button class="nav-tab active" data-tab="action">⚡ Action</button>
+      <button class="nav-tab" data-tab="table">🪑 Table</button>
+      <button class="nav-tab" data-tab="chat">
+        💬 Chat
+        <span id="chatDot" class="tab-dot hidden"></span>
+      </button>
+      <button class="nav-tab" data-tab="journal">
+        📖 Journal
+        <span id="journalDot" class="tab-dot hidden"></span>
+      </button>
+      <button class="nav-tab hidden" id="mafiaNavTab" data-tab="mafia">
+        🗡️ Mafia
+        <span id="mafiaDot" class="tab-dot hidden"></span>
+      </button>
     </div>
   </nav>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

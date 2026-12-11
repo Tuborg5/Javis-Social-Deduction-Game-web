@@ -79,6 +79,38 @@ def has_basic_defense(role: str) -> bool:
     return role in ("Godfather", "Serial Killer", "Arsonist")
 
 
+def javis_board_counts(n_players: int) -> dict[str, Any] | None:
+    """Return the public role-slot breakdown for n_players."""
+    if n_players not in ROLE_SLOTS:
+        return None
+    slots = ROLE_SLOTS[n_players]
+    counts = {
+        "town_info": slots.count("town_info"),
+        "town_kill": slots.count("town_kill"),
+        "town_util": slots.count("town_util"),
+        "mafia_kill": slots.count("mafia_kill"),
+        "mafia_util": slots.count("mafia_util"),
+        "neutral": slots.count("neutral"),
+    }
+    items = [
+        {"label": "Town Info", "count": counts["town_info"], "tone": "good"},
+        {"label": "Town Support", "count": counts["town_util"], "tone": "good"},
+    ]
+    if counts["town_kill"]:
+        items.append({"label": "Town Kill", "count": counts["town_kill"], "tone": "blue"})
+    items.extend([
+        {"label": "Mafia Kill", "count": counts["mafia_kill"], "tone": "evil"},
+        {"label": "Mafia Support", "count": counts["mafia_util"], "tone": "evil"},
+        {"label": "Neutral", "count": counts["neutral"], "tone": "purple"},
+    ])
+    note = (
+        "9+ players: may include 1 Killing Neutral & Godfather."
+        if n_players >= 9
+        else "6–8 players: Mafia killer is Mafioso, no Killing Neutrals."
+    )
+    return {"players": n_players, "items": items, "note": note}
+
+
 class JavisEngine:
     """Autonomous Town of Javis Game Master."""
 
@@ -97,6 +129,7 @@ class JavisEngine:
 
         self.rng = rng or random.Random()
         self.players: list[str] = [pid for pid, _ in players]
+        self._seat_map: dict[str, int] = {pid: i + 1 for i, pid in enumerate(self.players)}
         self.names: dict[str, str] = {pid: name for pid, name in players}
 
         if preset_roles is not None:
@@ -248,7 +281,7 @@ class JavisEngine:
     # ------------------------------------------------------------------
 
     def seat(self, pid: str) -> int:
-        return self.players.index(pid) + 1
+        return self._seat_map[pid]
 
     def label(self, pid: str) -> str:
         return f"#{self.seat(pid)} {self.names[pid]}"
@@ -1243,10 +1276,12 @@ class JavisEngine:
 
         state: dict[str, Any] = {
             "game_type": self.game_type,
+            "theme": "javis",
             "phase": self.phase,
             "night": self.night,
             "day": self.day,
             "alive_count": len(self.alive),
+            "board": javis_board_counts(len(self.players)),
             "nominations": nom_tally,
             "trial": trial_info,
             "progress": progress,
@@ -1499,4 +1534,5 @@ class JavisEngine:
         for k, v in data.items():
             if k != "game_type":
                 setattr(eng, k, v)
+        eng._seat_map = {pid: i + 1 for i, pid in enumerate(eng.players)}
         return eng

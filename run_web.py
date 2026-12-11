@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import signal
 import webbrowser
 from pathlib import Path
@@ -45,8 +46,9 @@ def print_banner(room: GameRoom) -> None:
         print(f"  Host GM Console       :  http://127.0.0.1:{room.port}/host")
         print(f"  Town Square / TV view :  http://127.0.0.1:{room.port}/tv")
     else:
-        print(f"  HOST GM CONSOLE       :  http://127.0.0.1:{room.port}/host   (localhost only)")
-        print(f"  Public TV Display     :  http://127.0.0.1:{room.port}/tv     (zero spoilers)")
+        print(f"  HOST GM CONSOLE       :  {room.host_url}")
+        print(f"  Host PIN (for domain) :  {room.host_pin}   (auto-logged in on 127.0.0.1)")
+        print(f"  Public TV Display     :  {room.tv_url}")
         print(f"  Players Join URL      :  {room.join_url}")
     print(f"  4-Letter Room Code    :  {room.room_code}")
     print("-" * 68)
@@ -54,7 +56,7 @@ def print_banner(room: GameRoom) -> None:
         print("  Enter your name to take Seat #1, then click Start!")
     else:
         print("  SECURITY: Players MUST enter the 4-letter Room Code above to join.")
-        print("  HOST CONTROL: Only http://127.0.0.1/host can start & control games.")
+        print("  HOST CONTROL: Open /host on your domain with the Host PIN (or on 127.0.0.1).")
     print("  Press Ctrl+C to stop the server.")
     print("=" * 68)
     print(flush=True)
@@ -83,6 +85,7 @@ async def main_async(args: argparse.Namespace) -> None:
         state_file=state_file,
         demo_mode=is_demo,
         demo_bots=args.demo or 0,
+        host_pin=args.host_pin or os.getenv("HOST_PIN"),
     )
     server = await start_server(room, host=args.host, port=args.port)
 
@@ -122,6 +125,7 @@ async def main_async(args: argparse.Namespace) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        room.shutdown()
         if tunnel is not None:
             await tunnel.stop()
         server.close()
@@ -156,6 +160,11 @@ def main() -> None:
         type=int,
         default=None,
         help="Start in solo testing mode with N pre-populated bots (default: 6)",
+    )
+    parser.add_argument(
+        "--host-pin",
+        default=None,
+        help="Custom Host PIN for logging into /host over the domain (default: auto-generated 6-char PIN or HOST_PIN env)",
     )
     parser.add_argument("--fresh", action="store_true", help="Start a fresh lobby (clears saved web_state.json)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")

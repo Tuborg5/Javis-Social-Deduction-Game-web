@@ -3,28 +3,58 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Autonomous Game Master — Town Square</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <title>Jarvis Game Suite — Town Square</title>
+  <script src="/static/theme.js?v=6"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
-  <div class="tv-shell">
+  <div id="tvToast" class="toast hidden"></div>
+
+  <!-- TV CODE LOGIN (shown only when accessing /tv over public domain without saved auth) -->
+  <div id="tvLoginView" class="app-shell hidden" style="padding-top:40px;">
+    <div class="card stack">
+      <div class="hero-login">
+        <div class="hero-badge">📺</div>
+        <h1>Town Square Display</h1>
+        <p class="muted" style="margin:0;">
+          Enter the <strong>4-letter Room Code</strong> or <strong>Host PIN</strong> to display the public table on this screen.
+        </p>
+      </div>
+      <input
+        id="tvCodeInput"
+        class="code-input"
+        type="text"
+        maxlength="16"
+        placeholder="ABCD"
+        autocomplete="off"
+        autocapitalize="characters"
+        spellcheck="false"
+      />
+      <button id="tvCodeBtn" class="btn-primary btn-full">Open Town Square</button>
+    </div>
+  </div>
+
+  <div id="tvMainShell" class="tv-shell hidden">
     <!-- Header -->
     <div class="tv-header">
       <div>
-        <div class="small muted" id="tvGameMode" style="text-transform:uppercase; letter-spacing:0.08em; font-weight:700;">
-          Autonomous Game Master
+        <div class="small muted" id="tvGameMode" style="text-transform:uppercase; letter-spacing:0.08em; font-weight:800;">
+          Jarvis Game Suite
         </div>
         <h1 class="tv-phase-title" id="tvPhaseTitle">Waiting for Players...</h1>
-        <div class="muted" id="tvPhaseSub">Scan the QR code with your phone to take a seat</div>
+        <div class="muted" id="tvPhaseSub">Scan the QR code with your phone and enter the 4-letter Room Code</div>
       </div>
 
-      <div class="row" style="gap:16px;">
+      <div class="row-wrap" style="gap:12px;">
         <div style="text-align:right;">
-          <div class="conn-pill" style="margin-bottom:6px;">
-            <span class="dot" id="tvConnDot"></span>
-            <span id="tvConnText">Connecting...</span>
+          <div class="row" style="justify-content:flex-end; gap:6px; margin-bottom:6px;">
+            <button class="btn-xs" data-theme-toggle>☀️ Light</button>
+            <span class="conn-pill">
+              <span class="dot" id="tvConnDot"></span>
+              <span id="tvConnText">Connecting...</span>
+            </span>
           </div>
-          <div class="small muted">Room <strong style="color:var(--gold);" id="tvRoomCode">----</strong></div>
+          <div class="small muted">Room Code <strong style="color:var(--gold); letter-spacing:0.12em;" id="tvRoomCode">----</strong></div>
         </div>
         <img id="tvCornerQr" class="tv-qr-mini hidden" src="/qr.png" alt="Join QR" />
       </div>
@@ -39,6 +69,14 @@
           <span class="badge badge-gold" id="tvAliveBadge">0 players</span>
         </div>
         <div id="tvTableWrap" class="table-svg-wrap"></div>
+        <div class="tv-legend small muted">
+          <span class="badge badge-good">Alive</span>
+          <span class="badge badge-dead">Dead</span>
+          <span class="badge badge-blue">👻 Ghost Vote</span>
+          <span class="badge badge-gold">✋ Hand Up</span>
+          <span class="badge badge-evil">⚖️ On Block / Trial</span>
+        </div>
+        <div id="tvBoardWrap" class="hidden" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border-subtle);"></div>
       </div>
 
       <!-- Right: Dynamic Side Panel (Lobby QR / Live Vote / Announcements / Reveal) -->
@@ -47,9 +85,11 @@
         <div id="tvLobbyCard" class="card tv-qr-card">
           <img id="tvMainQr" class="tv-qr-img" src="/qr.png" alt="Scan to Join" />
           <div class="tv-url" id="tvJoinUrl">Loading...</div>
-          <div style="background:var(--bg); border:2px solid var(--gold); border-radius:12px; padding:10px 22px;">
-            <div class="small muted" style="letter-spacing:0.12em;">ROOM CODE</div>
-            <div id="tvLobbyCode" style="font-size:2.4rem; font-weight:900; letter-spacing:0.28em; color:var(--gold); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; padding-left:0.25em;">----</div>
+          <div class="code-box" style="padding:10px 24px;">
+            <div>
+              <div class="small muted" style="font-size:0.74rem; font-weight:800; letter-spacing:0.12em;">4-LETTER ROOM CODE</div>
+              <div id="tvLobbyCode" class="code-letters" style="font-size:2.4rem;">----</div>
+            </div>
           </div>
           <div id="tvJoinHint" class="muted small">
             Scan the QR code (or open the link above) and enter the 4-letter Room Code.
@@ -69,13 +109,13 @@
 
         <!-- Post-Game Reveal Notes -->
         <div id="tvRevealCard" class="card hidden">
-          <div class="card-title">Game Summary &amp; Autonomous GM Notes</div>
+          <div class="card-title">Game Summary &amp; Storyteller Log</div>
           <div id="tvRevealDetails" class="stack"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/static/tv.js?v=2"></script>
+  <script src="/static/tv.js?v=6"></script>
 </body>
 </html>
